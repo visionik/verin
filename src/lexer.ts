@@ -8,6 +8,7 @@ export type TokenKind =
   | "size"
   | "string"
   | "bytes"
+  | "cstr"
   | "raw"
   | "raw_interp"
   | "shell"
@@ -200,6 +201,50 @@ export function lex(source: string): Token[] {
         continue;
       }
 
+      // NUL-terminated static C string literal: c"..." (#49)
+      if (cc === 99 && i + 1 < len && source.charCodeAt(i + 1) === 34) { // c"
+        i += 2; col += 2;
+        let buf = "";
+        let closed = false;
+        while (i < len) {
+          const c2 = source.charCodeAt(i);
+          if (c2 === 0) {
+            throw new LexError("C string literal c\"...\" cannot contain interior NUL byte", { line: sLine, col: sCol });
+          }
+          if (c2 === 34) { i++; col++; closed = true; break; }
+          if (c2 === 92 && i + 1 < len) {
+            i++; col++;
+            const esc = advance();
+            if (esc === "0") {
+              throw new LexError("C string literal c\"...\" cannot contain interior NUL escape '\\0'", { line: sLine, col: sCol });
+            } else if (esc === "n") {
+              buf += "\n";
+            } else if (esc === "r") {
+              buf += "\r";
+            } else if (esc === "t") {
+              buf += "\t";
+            } else if (esc === "x") {
+              const hex = advance() + advance();
+              if (!/^[0-9A-Fa-f]{2}$/.test(hex)) {
+                throw new LexError(`Invalid hex escape '\\x${hex}' in C string literal`, { line: sLine, col: sCol });
+              }
+              const code = parseInt(hex, 16);
+              if (code === 0) {
+                throw new LexError("C string literal c\"...\" cannot contain interior NUL escape '\\x00'", { line: sLine, col: sCol });
+              }
+              buf += String.fromCharCode(code);
+            } else {
+              buf += esc;
+            }
+            continue;
+          }
+          buf += advance();
+        }
+        if (!closed) throw new LexError("Unterminated C string literal", { line: sLine, col: sCol });
+        tokens.push({ kind: "cstr", value: buf, span: makeSpan(sLine, sCol, sOff) });
+        continue;
+      }
+
       const idStart = i;
       i++;
       while (i < len) {
@@ -282,7 +327,8 @@ export function lex(source: string): Token[] {
         const raw = source.slice(start, i);
         const hex = hasUs ? raw.replaceAll("_", "") : raw;
         if (hex.length === 0) throw new LexError("Invalid hex literal '0x'", { line: sLine, col: sCol });
-        tokens.push({ kind: "int", value: String(parseInt(hex, 16)), span: makeSpan(sLine, sCol, sOff) });
+        const hexVal = hex.length > 13 ? BigInt(`0x${hex}`).toString() : String(parseInt(hex, 16));
+        tokens.push({ kind: "int", value: hexVal, span: makeSpan(sLine, sCol, sOff) });
         continue;
       }
       if (cc === 48 && (c1 === 98 || c1 === 66)) { // 0b / 0B
@@ -299,7 +345,8 @@ export function lex(source: string): Token[] {
         const raw = source.slice(start, i);
         const bin = hasUs ? raw.replaceAll("_", "") : raw;
         if (bin.length === 0) throw new LexError("Invalid binary literal '0b'", { line: sLine, col: sCol });
-        tokens.push({ kind: "int", value: String(parseInt(bin, 2)), span: makeSpan(sLine, sCol, sOff) });
+        const binVal = bin.length > 52 ? BigInt(`0b${bin}`).toString() : String(parseInt(bin, 2));
+        tokens.push({ kind: "int", value: binVal, span: makeSpan(sLine, sCol, sOff) });
         continue;
       }
       const numStart = i;

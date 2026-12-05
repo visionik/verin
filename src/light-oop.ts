@@ -2160,7 +2160,10 @@ export function lowerLightOop(rawProg: Program, diagnostics: LightOopDiagnostic[
         };
         return rewriteExprTyped(rewritten, env, { ...bctx, withTarget: undefined }, expectedNom);
       }
-      // Outside `with` and outside pipe stage: `.Variant` enum shorthand!
+      // Outside `with` and outside pipe stage: `.Variant` enum shorthand (or symbolic sys flag like `prot: .rw`)
+      if (expectedNom === "__sys_flag") {
+        return { kind: "string", parts: [{ kind: "text", value: expr.prop }], span: expr.span };
+      }
       const asEnum = resolveEnumVariant(expr.prop, expectedNom, expr.span);
       if (asEnum) return asEnum;
       diagnostics.push({
@@ -2500,7 +2503,10 @@ export function lowerLightOop(rawProg: Program, diagnostics: LightOopDiagnostic[
     });
     const newNamed = namedArgs.map((na) => {
       const p = params?.find((pm) => pm.name === na.name);
-      const pNom = p ? extractBaseType(p.typeName) : undefined;
+      let pNom = p ? extractBaseType(p.typeName) : undefined;
+      if (!pNom && na.value.kind === "subject_prop" && (na.name === "prot" || na.name === "flags" || na.name === "order")) {
+        pNom = "__sys_flag";
+      }
       return { ...na, value: rewriteExprTyped(na.value, env, bctx, pNom) };
     });
     return { args: newArgs, namedArgs: newNamed };

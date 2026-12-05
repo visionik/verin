@@ -19,6 +19,7 @@ import {
   isUnsignedBitwiseExpr,
 } from "./simd.ts";
 import { LlvmSimdEmitter, type LlvmSimdTarget } from "./simd-llvm.ts";
+import { buildSysLlvmContext, emitSysModuleHeader, LlvmSysEmitter, type SysLlvmContext } from "./sys-llvm.ts";
 import { collectExposedBuffers } from "./wasm-rt.ts";
 
 export interface EmitLlvmOptions extends EmitWasmOptions {
@@ -108,6 +109,7 @@ interface ScalarStructLayout {
 function buildScalarStructLayouts(checked: CheckedProgram, enumNames: Set<string>): Map<string, ScalarStructLayout> {
   const out = new Map<string, ScalarStructLayout>();
   for (const st of checked.program.structs ?? []) {
+    if (st.cLayout) continue;
     if (st.fields.length < 1 || st.fields.length > 12) continue;
     const fields: ScalarStructField[] = [];
     let ok = true;
@@ -202,6 +204,7 @@ class AutoStructPool {
   readonly monoPropMap = new Map<string, { descSym: string; slotIdx: number }>();
   readonly polyPropMap = new Map<string, Array<{ descSym: string; slotIdx: number }>>();
   readonly parThunks: { fns: string[]; nextId: number; used: boolean } = { fns: [], nextId: 0, used: false };
+  sysCtx?: SysLlvmContext;
   readonly inlineHelpers = new Map<string, string>();
   readonly extraIntrinsics = new Set<string>();
   simdTarget: LlvmSimdTarget = "portable";
@@ -513,6 +516,7 @@ class LlvmFnBuilder {
   private simdScalarSlots = new Map<string, { ptr: string; simdType: string }>();
   private fnRetSimd = new Map<string, string>();
   private simdEmitter!: LlvmSimdEmitter;
+  readonly sysEmitter!: LlvmSysEmitter;
   private localSlots = new Map<string, { ptr: string; ty: "f64" | "u32" | "i64" | "i1" | "val" | "sval"; structName?: string }>();
   private hoistedStrParams = new Map<string, { valReg: string; dpReg: string; lenReg: string; isStrReg: string }>();
   private hoistedTbufParams = new Map<string, { dpReg: string; lenReg: string }>();
@@ -1023,6 +1027,53 @@ class LlvmFnBuilder {
       get simdEnv() { return self.simdEnv; },
       get fnRetSimd() { return self.fnRetSimd; },
     });
+    const sysCtx: SysLlvmContext = autoStructs.sysCtx ?? {
+      enabled: false,
+      hasSysFfi: false,
+      hasSysMem: false,
+      arch: "x86_64",
+      cStructs: new Map(),
+      cLayouts: new Map(),
+      externFns: new Map(),
+      exportCFns: new Map(),
+      needsMemcpy: false,
+    };
+    this.sysEmitter = new LlvmSysEmitter(sysCtx, {
+      emit: (line) => self.emit(line),
+      emitTerm: (line) => self.emitTerm(line),
+      label: (name) => self.label(name),
+      fresh: (p) => self.fresh(p),
+      freshLabel: (p) => self.freshLabel(p),
+      allocaSlot: (ty, p, align) => self.allocaSlot(ty, p, align),
+      internString: (s) => self.strings.intern(s),
+      emitExpr: (e) => self.emitExpr(e),
+      emitNumExpr: (e) => self.emitNumExpr(e),
+      emitI32Expr: (e) => self.emitI32Expr(e),
+      emitI64Expr: (e) => self.emitI64Expr(e),
+      emitBoolExpr: (e) => self.emitBoolExpr(e),
+      emitBoxBool: (b) => self.emitBoxBool(b),
+      emitStmt: (st) => self.emitStmt(st),
+      getLocalSlot: (n) => self.localSlots.get(n),
+      setLocalSlot: (n, slot) => self.localSlots.set(n, slot),
+      isTerminated: () => self.terminated,
+      emitDefers: () => self.emitPendingDefers(),
+      isMachineless: false,
+    });
+  }
+
+  private fnDefers: Stmt[][] = [];
+
+  private emitPendingDefers(): void {
+    if (this.fnDefers.length === 0) return;
+    const pending = this.fnDefers.slice();
+    this.fnDefers = [];
+    for (let i = pending.length - 1; i >= 0; i--) {
+      for (const st of pending[i]!) {
+        if (this.terminated) break;
+        this.emitStmt(st);
+      }
+    }
+    this.fnDefers = pending;
   }
 
   private resolveEnumConst(enumName: string, variant: string): number | undefined {
@@ -3796,6 +3847,7 @@ class LlvmFnBuilder {
   }
 
   private isNumeric(expr: Expr): boolean {
+    if (this.sysEmitter.isNumSysExpr(expr)) return true;
     if (isSimdScalarResultExpr(expr, this.simdEnv, this.fnRetSimd) === "num") return true;
     if (expr.kind === "prop" && expr.object.kind === "ident") {
       const loc = this.localSlots.get(expr.object.name);
@@ -3941,6 +3993,8 @@ class LlvmFnBuilder {
   }
 
   private emitI64Expr(e: Expr): string {
+    const sysI64 = this.sysEmitter.tryEmitI64(e);
+    if (sysI64 !== null) return sysI64;
     const simdI64 = this.simdEmitter.tryEmitScalarI64(e);
     if (simdI64 !== null) return simdI64;
     if (e.kind === "int") return String(Math.trunc(e.value));
@@ -6755,6 +6809,8 @@ class LlvmFnBuilder {
   }
 
   emitNumExpr(expr: Expr): string {
+    const sysNum = this.sysEmitter.tryEmitNum(expr);
+    if (sysNum !== null) return sysNum;
     const simdNum = this.simdEmitter.tryEmitScalarNum(expr);
     if (simdNum !== null) return simdNum;
     switch (expr.kind) {
@@ -7609,6 +7665,8 @@ class LlvmFnBuilder {
   }
 
   emitBoolExpr(expr: Expr): string {
+    const sysBool = this.sysEmitter.tryEmitBool(expr);
+    if (sysBool !== null) return sysBool;
     const simdBool = this.simdEmitter.tryEmitScalarBool(expr);
     if (simdBool !== null) return simdBool;
     switch (expr.kind) {
@@ -8202,6 +8260,8 @@ class LlvmFnBuilder {
   }
 
   emitExpr(expr: Expr): string {
+    const sysVal = this.sysEmitter.tryEmitExpr(expr);
+    if (sysVal !== null) return sysVal;
     if (this.simdEmitter.tryEmitVoidStore(expr)) return VERIN_NULL;
     const simdBool = this.simdEmitter.tryEmitScalarBool(expr);
     if (simdBool !== null) return this.emitBoxBool(simdBool);
@@ -12256,6 +12316,7 @@ class LlvmFnBuilder {
   emitStmt(stmt: Stmt): void {
     switch (stmt.kind) {
       case "assign": {
+        if (this.sysEmitter.tryEmitAssign(stmt)) return;
         const simdScalarSlot = this.simdScalarSlots.get(stmt.name);
         if (simdScalarSlot) {
           const vi = getSimdVectorInfo(simdScalarSlot.simdType)!;
@@ -13099,6 +13160,7 @@ class LlvmFnBuilder {
         return;
       }
       case "index_assign": {
+        if (this.sysEmitter.tryEmitIndexAssign(stmt)) return;
         if ((stmt.op === "=" || stmt.op === "+=" || stmt.op === "-=") && stmt.target.kind === "ident") {
           const sa = this.localStackArrays.get(stmt.target.name);
           if (sa) {
@@ -13465,10 +13527,12 @@ class LlvmFnBuilder {
         return;
       }
       case "return": {
+        if (this.sysEmitter.tryEmitExportCReturn(stmt.value)) return;
         if (this.inUserFn) {
           if (this.returnStructName) {
             const sLayout = this.scalarStructs.get(this.returnStructName)!;
             const sv = stmt.value ? this.emitScalarStructExpr(stmt.value, this.returnStructName) : "zeroinitializer";
+            this.emitPendingDefers();
             this.emitTerm(`ret ${sLayout.llTypeName} ${sv}`);
             return;
           }
@@ -13476,28 +13540,34 @@ class LlvmFnBuilder {
             const rs = this.returnType.slice(5);
             const rinfo = getSimdTypeInfo(rs)!;
             const vr = stmt.value ? this.simdEmitter.emitSimdExpr(stmt.value, rs) : "zeroinitializer";
+            this.emitPendingDefers();
             this.emitTerm(`ret ${rinfo.llvmVec} ${vr}`);
             return;
           }
           if (this.returnType === "double") {
             const d = stmt.value ? this.emitNumExpr(stmt.value) : "0.0";
+            this.emitPendingDefers();
             this.emitTerm(`ret double ${d}`);
             return;
           }
           if (this.returnType === "i64int") {
             const iv = stmt.value ? this.emitI64Expr(stmt.value) : "0";
+            this.emitPendingDefers();
             this.emitTerm(`ret i64 ${iv}`);
             return;
           }
           if (this.returnType === "i1") {
             const b = stmt.value ? this.emitBoolExpr(stmt.value) : "false";
+            this.emitPendingDefers();
             this.emitTerm(`ret i1 ${b}`);
             return;
           }
           const val = stmt.value ? this.emitReturnValExpr(stmt.value) : VERIN_NULL;
+          this.emitPendingDefers();
           this.emitTerm(`ret i64 ${val}`);
         } else {
           const val = stmt.value ? this.emitExpr(stmt.value) : VERIN_NULL;
+          this.emitPendingDefers();
           this.emit(`call void @verin_finish(ptr %m, i32 ${this.defaultDoneId}, i64 ${val})`);
           if (this.returnType === "i32") this.emitTerm(`ret i32 1`);
           else if (this.returnType === "void") this.emitTerm(`ret void`);
@@ -15087,7 +15157,11 @@ class LlvmFnBuilder {
         if (this.returnType === "i32") this.emitTerm(`ret i32 1`);
         return;
       case "assert":
+        return;
       case "defer":
+        if (!stmt.onErrorOnly) {
+          this.fnDefers.push(stmt.body);
+        }
         return;
       case "struct_inv_check": {
         if (this.ir.mode === "raw") return;
@@ -15104,12 +15178,16 @@ class LlvmFnBuilder {
     }
   }
 
-  finish(signature: string): string {
+  finish(signature: string, customDefaultRet?: string): string {
+    if (!this.terminated && this.fnDefers.length > 0) {
+      this.emitPendingDefers();
+    }
     const lines = [signature + " {", "entry:"];
     for (const a of this.allocas) lines.push(a);
     for (const b of this.body) lines.push(b);
     if (!this.terminated) {
-      if (this.returnStructName) {
+      if (customDefaultRet) lines.push(`  ${customDefaultRet}`);
+      else if (this.returnStructName) {
         const sLayout = this.scalarStructs.get(this.returnStructName)!;
         lines.push(`  ret ${sLayout.llTypeName} zeroinitializer`);
       } else if (this.returnType === "void") lines.push("  ret void");
@@ -15139,6 +15217,11 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
   });
   const strings = new LlvmStringPool();
   const autoStructs = new AutoStructPool();
+  const sysArch: "x86_64" | "arm64" =
+    /aarch64|arm64/i.test(options.targetTriple ?? "") || llvmTarget.arch === "arm64" ? "arm64" : "x86_64";
+  const sysCtx = buildSysLlvmContext(checked, sysArch);
+  autoStructs.sysCtx = sysCtx;
+  const sysHeader = emitSysModuleHeader(sysCtx);
   if (options.simdTarget) autoStructs.simdTarget = options.simdTarget;
   if (options.cryptoTarget) autoStructs.cryptoTarget = options.cryptoTarget;
   if (isOptBetEnabled("mono_struct_prop_ic", true)) {
@@ -15881,6 +15964,7 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
   };
 
   for (const fn of checked.program.fns) {
+    if (fn.exportAbi === "C") continue;
     if (mvEnabled && mvClonedNames.has(fn.name)) {
       const abi = userFnAbis.get(fn.name)!;
       const retStructName = abi.retAbi.startsWith("struct:") ? abi.retAbi.slice(7) : undefined;
@@ -16407,7 +16491,7 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
 
   // 7b. Direct exported compute entry points (`export fn` & stateless `unit` `interface` `fn`, #46)
   for (const fn of checked.program.fns) {
-    if (!fn.isExported || fn.typeParams?.length || fn.methodOf) continue;
+    if (!fn.isExported || fn.exportAbi === "C" || fn.typeParams?.length || fn.methodOf) continue;
     const pAbis = fn.params.map((p) => {
       const a = typeToParamAbi(p);
       return a === "f64" || a === "i1" ? a : "val";
@@ -16457,6 +16541,32 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
     ].join(", ");
     const exportSym = isWasm32 ? `verin_export_${sanitizeSym(fn.name)}` : `${pfx}${sanitizeSym(fn.name)}`;
     fnsOut.push(eb.finish(`define ${llRet} @${exportSym}(${sigParams})`));
+  }
+
+  // 7b2. Machineless native C-ABI callbacks & entry points (`export "C" fn`, #49)
+  for (const fn of checked.program.fns) {
+    if (fn.exportAbi !== "C" || fn.typeParams?.length || fn.methodOf) continue;
+    const cb = new LlvmFnBuilder(
+      ir,
+      strings,
+      "void",
+      true,
+      userFnAbis,
+      autoStructs,
+      undefined,
+      scalarStructs,
+    );
+    const { sig, defaultRet } = cb.sysEmitter.bindExportCParams(fn);
+    for (let i = 0; i < fn.body.length; i++) {
+      if (cb.isTerminated()) break;
+      const st = fn.body[i]!;
+      if (i === fn.body.length - 1 && st.kind === "expr" && fn.returnType && fn.returnType.trim() !== "void") {
+        cb.sysEmitter.tryEmitExportCReturn(st.expr);
+      } else {
+        cb.emitStmt(st);
+      }
+    }
+    fnsOut.push(cb.finish(sig, defaultRet));
   }
 
   // 7c. Zero-copy buffer pointer & length accessors for module-level typed arrays & `soa Struct[]` (#44)
@@ -17502,6 +17612,7 @@ entry:
     `%VerinEmitBuf = type { ptr, i32, i32 }`,
     `%VerinRtHeader = type { i32, i32, i32, i32, i8, i8, i8, i8, i64, i64, ptr, i32, i32, i64, %VerinArena, %VerinEmitBuf, ptr, i32, i32, ptr }`,
     ...scalarStructTypesIr,
+    ...sysHeader.typeDefs,
     machineStruct,
     ``,
     ...strings.emitGlobals(),
@@ -17525,6 +17636,7 @@ entry:
     `declare i32 @llvm.fshl.i32(i32, i32, i32)`,
     `declare i32 @llvm.fshr.i32(i32, i32, i32)`,
     ...Array.from(autoStructs.extraIntrinsics),
+    ...sysHeader.decls,
     `declare i32 @llvm.ctpop.i32(i32)`,
     `declare i32 @llvm.ctlz.i32(i32, i1)`,
     `declare i32 @llvm.cttz.i32(i32, i1)`,
@@ -17899,7 +18011,7 @@ export function emitCHeader(checked: CheckedProgram, options: EmitLlvmOptions = 
       return declLines.join("\n");
     })),
     ...(checked.program.fns
-      .filter((fn) => fn.isExported && !fn.typeParams?.length && !fn.methodOf)
+      .filter((fn) => fn.isExported && fn.exportAbi !== "C" && !fn.typeParams?.length && !fn.methodOf)
       .map((fn) => {
         const cParamTy = (t?: string): string => {
           if (!t) return "VerinVal";

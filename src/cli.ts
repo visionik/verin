@@ -1,9 +1,11 @@
 #!/usr/bin/env node
 import { existsSync, readdirSync, readFileSync, statSync, watch, writeFileSync } from "node:fs";
+import { defaultLlvmTarget } from "./target.ts";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   compile,
+  CompileError,
   emitLlvm,
   emitWasmRt,
   emitCHeader,
@@ -1247,7 +1249,18 @@ function runCli(cmd: string, file: string, rest: string[]): void {
     }
 
     const src = readFileSync(file, "utf8");
-    const { wasm, checked } = compile(src, { baseDir, ...emitOptions });
+    let checked: ReturnType<typeof check>;
+    let wasm: Uint8Array = new Uint8Array(0);
+    if (target === "llvm" || target === "native") {
+      const ast = resolveProgramImports(parse(src), { baseDir });
+      checked = check(ast, { target: defaultLlvmTarget() });
+      const errs = checked.diagnostics.filter((d) => d.severity === "error");
+      if (errs.length > 0) throw new CompileError(checked.diagnostics, src);
+    } else {
+      const res = compile(src, { baseDir, ...emitOptions });
+      wasm = res.wasm;
+      checked = res.checked;
+    }
     if (target === "llvm") {
       const llvmOpts = { ...emitOptions, ...(symbolPrefix ? { symbolPrefix } : {}) };
       const ll = emitLlvm(checked, llvmOpts);

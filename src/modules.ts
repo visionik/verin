@@ -128,6 +128,9 @@ export function resolveProgramImports(
   const importedFns: FnDecl[] = [];
   const seenHostFnNames = new Set((program.hostFns ?? []).map((h) => h.name));
   const importedHostFns = [...(program.hostFns ?? [])];
+  const seenExternFnNames = new Set((program.externFns ?? []).map((e) => e.name));
+  const importedExternFns = [...(program.externFns ?? [])];
+  const importedCondDecls = [...(program.conditionalDecls ?? [])];
   const importedFrames = [...program.frames];
   const importedGrammars = [...program.grammars];
   const importedMachines: typeof program.machines = [];
@@ -212,6 +215,13 @@ export function resolveProgramImports(
         importedHostFns.push(hf);
       }
     }
+    for (const ef of uProg.externFns ?? []) {
+      if (!seenExternFnNames.has(ef.name)) {
+        seenExternFnNames.add(ef.name);
+        importedExternFns.push(ef);
+      }
+    }
+    if (uProg.conditionalDecls?.length) importedCondDecls.push(...uProg.conditionalDecls);
     for (const fr of uProg.frames) {
       if (!seenFrameNames.has(fr.name)) {
         seenFrameNames.add(fr.name);
@@ -424,6 +434,8 @@ export function resolveProgramImports(
     contracts: importedContracts,
     fns: [...importedFns, ...program.fns],
     hostFns: importedHostFns,
+    ...(importedExternFns.length > 0 ? { externFns: importedExternFns } : {}),
+    ...(importedCondDecls.length > 0 ? { conditionalDecls: importedCondDecls } : {}),
     frames: importedFrames,
     grammars: importedGrammars,
     machines: [...importedMachines, ...program.machines],

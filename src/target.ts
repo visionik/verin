@@ -51,20 +51,114 @@ export function formalTarget(): CompileTarget {
   return { backend: "formal", simd: false, arch: "wasm32", os: "wasi" };
 }
 
-export type TargetMatchKind = "target" | "os" | "arch" | "backend";
+export type TargetMatchKind = "target" | "os" | "arch" | "backend" | "kind" | "endian" | "ptr.bytes";
 
 /**
  * Returns the compile-time target match dimension if `expr` is `match target`,
- * `match target.os`, `match target.arch`, or `match target.backend`; otherwise `null`.
+ * `match target.os`, `match target.arch`, `match target.backend`, `match target.kind`,
+ * `match target.endian`, or `match target.ptr.bytes`; otherwise `null`.
  */
 export function getTargetMatchKind(subject: Expr): TargetMatchKind | null {
   if (subject.kind === "ident" && subject.name === "target") return "target";
   if (subject.kind === "prop" && subject.object.kind === "ident" && subject.object.name === "target") {
-    if (subject.prop === "os" || subject.prop === "arch" || subject.prop === "backend") {
+    if (
+      subject.prop === "os" ||
+      subject.prop === "arch" ||
+      subject.prop === "backend" ||
+      subject.prop === "kind" ||
+      subject.prop === "endian"
+    ) {
       return subject.prop;
     }
   }
+  if (
+    subject.kind === "prop" &&
+    subject.prop === "bytes" &&
+    subject.object.kind === "prop" &&
+    subject.object.prop === "ptr" &&
+    subject.object.object.kind === "ident" &&
+    subject.object.object.name === "target"
+  ) {
+    return "ptr.bytes";
+  }
   return null;
+}
+
+function normalizeTargetVal(kind: TargetMatchKind, v: string): string {
+  if (kind === "os" && (v === "macos" || v === "darwin")) return "macos";
+  if (kind === "arch" && (v === "aarch64" || v === "arm64")) return "aarch64";
+  return v;
+}
+
+export function evalTargetScalar(kind: TargetMatchKind, target: CompileTarget): string | number | null {
+  if (kind === "os") return target.os === "darwin" ? "macos" : target.os;
+  if (kind === "arch") return target.arch === "arm64" ? "aarch64" : target.arch;
+  if (kind === "backend") return target.backend;
+  if (kind === "kind") return target.backend === "llvm" ? "native" : target.backend;
+  if (kind === "endian") return "little";
+  if (kind === "ptr.bytes") return target.arch === "wasm32" ? 4 : 8;
+  return null;
+}
+
+/** Returns true if `expr` references `target.*` anywhere. */
+export function exprReferencesTarget(e: Expr | undefined): boolean {
+  if (!e) return false;
+  if (getTargetMatchKind(e) !== null) return true;
+  switch (e.kind) {
+    case "binary": return exprReferencesTarget(e.left) || exprReferencesTarget(e.right);
+    case "unary": return exprReferencesTarget(e.expr);
+    case "ternary": return exprReferencesTarget(e.cond) || exprReferencesTarget(e.thenExpr) || exprReferencesTarget(e.elseExpr);
+    case "prop": return exprReferencesTarget(e.object);
+    default: return false;
+  }
+}
+
+function evalTargetConstVal(e: Expr, target: CompileTarget): string | number | boolean | null {
+  const tk = getTargetMatchKind(e);
+  if (tk && tk !== "target") return evalTargetScalar(tk, target);
+  if (e.kind === "string" && e.parts.length === 1 && e.parts[0].kind === "text") return e.parts[0].value;
+  if (e.kind === "int") return e.value;
+  if (e.kind === "bool") return e.value;
+  if (e.kind === "unary" && e.op === "!") {
+    const v = evalTargetConstVal(e.expr, target);
+    return typeof v === "boolean" ? !v : null;
+  }
+  if (e.kind === "binary") {
+    if (e.op === "&&" || e.op === "||") {
+      const l = evalTargetConstVal(e.left, target);
+      if (typeof l !== "boolean") return null;
+      if (e.op === "&&" && !l) return false;
+      if (e.op === "||" && l) return true;
+      const r = evalTargetConstVal(e.right, target);
+      return typeof r === "boolean" ? r : null;
+    }
+    if (e.op === "==" || e.op === "!=") {
+      const l = evalTargetConstVal(e.left, target);
+      const r = evalTargetConstVal(e.right, target);
+      if (l === null || r === null) return null;
+      const lk = getTargetMatchKind(e.left);
+      const rk = getTargetMatchKind(e.right);
+      const dim = lk ?? rk;
+      let eq: boolean;
+      if (typeof l === "string" && typeof r === "string" && dim) {
+        eq = normalizeTargetVal(dim, l) === normalizeTargetVal(dim, r);
+      } else {
+        eq = l === r;
+      }
+      return e.op === "==" ? eq : !eq;
+    }
+  }
+  return null;
+}
+
+/**
+ * Evaluates a compile-time `if <cond>` expression when it depends on `target.*`.
+ * Returns `true`/`false` if evaluable, or `null` for ordinary runtime conditions.
+ */
+export function evalTargetBoolExpr(cond: Expr, target: CompileTarget): boolean | null {
+  if (!exprReferencesTarget(cond)) return null;
+  const v = evalTargetConstVal(cond, target);
+  return typeof v === "boolean" ? v : null;
 }
 
 export function matchArmHasWildcard(pat: MatchPattern): boolean {
@@ -107,9 +201,17 @@ export function evalTargetPattern(pat: MatchPattern, kind: TargetMatchKind, targ
     return false;
   }
 
-  const actual = kind === "os" ? target.os : kind === "arch" ? target.arch : target.backend;
-  if (pat.kind === "literal" && typeof pat.value === "string") return pat.value === actual;
-  if (pat.kind === "binding") return pat.name === actual;
+  const actual = evalTargetScalar(kind, target);
+  if (actual === null) return false;
+  if (typeof actual === "number") {
+    return pat.kind === "literal" && typeof pat.value === "number" && pat.value === actual;
+  }
+  if (pat.kind === "literal" && typeof pat.value === "string") {
+    return normalizeTargetVal(kind, pat.value) === normalizeTargetVal(kind, actual);
+  }
+  if (pat.kind === "binding") {
+    return normalizeTargetVal(kind, pat.name) === normalizeTargetVal(kind, actual);
+  }
   return false;
 }
 
@@ -126,6 +228,16 @@ export function selectTargetArm(arms: MatchArm[], kind: TargetMatchKind, target:
  * leaving 0 bytes and 0 instructions of dispatch overhead in the emitted output!
  */
 export function lowerTargetMatchesInExpr(expr: Expr, target: CompileTarget): Expr {
+  const tkDirect = getTargetMatchKind(expr);
+  if (tkDirect && tkDirect !== "target") {
+    const sc = evalTargetScalar(tkDirect, target);
+    if (typeof sc === "string") {
+      return { kind: "string", parts: [{ kind: "text", value: sc }], span: expr.span };
+    }
+    if (typeof sc === "number") {
+      return { kind: "int", value: sc, span: expr.span };
+    }
+  }
   switch (expr.kind) {
     case "match": {
       const tKind = getTargetMatchKind(expr.subject);
@@ -270,7 +382,13 @@ export function lowerTargetMatchesInStmts(stmts: Stmt[], target: CompileTarget):
       case "var":
         out.push({ ...s, decl: { ...s.decl, init: lowerTargetMatchesInExpr(s.decl.init, target) } });
         break;
-      case "if":
+      case "if": {
+        const tb = evalTargetBoolExpr(s.cond, target);
+        if (tb !== null) {
+          const chosen = tb ? s.thenBranch : s.elseBranch;
+          out.push(...lowerTargetMatchesInStmts(chosen, target));
+          break;
+        }
         out.push({
           ...s,
           cond: lowerTargetMatchesInExpr(s.cond, target),
@@ -278,6 +396,7 @@ export function lowerTargetMatchesInStmts(stmts: Stmt[], target: CompileTarget):
           elseBranch: lowerTargetMatchesInStmts(s.elseBranch, target),
         });
         break;
+      }
       case "for":
         out.push({
           ...s,
@@ -319,6 +438,7 @@ export function lowerTargetMatchesInStmts(stmts: Stmt[], target: CompileTarget):
 
 function hasTargetMatchInExpr(e: Expr | undefined): boolean {
   if (!e) return false;
+  if (getTargetMatchKind(e) !== null) return true;
   switch (e.kind) {
     case "match":
       if (getTargetMatchKind(e.subject) !== null) return true;
@@ -481,9 +601,86 @@ export function lowerTargetMatchesInStates(states: StateDecl[], target: CompileT
   }));
 }
 
+function spliceProgram(dst: Program, src: Program): void {
+  for (const u of src.uses) if (!dst.uses.includes(u)) dst.uses.push(u);
+  dst.imports.push(...src.imports);
+  if (src.consts?.length) (dst.consts ??= []).push(...src.consts);
+  if (src.enums?.length) (dst.enums ??= []).push(...src.enums);
+  if (src.bitsets?.length) (dst.bitsets ??= []).push(...src.bitsets);
+  if (src.structs?.length) (dst.structs ??= []).push(...src.structs);
+  if (src.impls?.length) (dst.impls ??= []).push(...src.impls);
+  dst.policies.push(...src.policies);
+  dst.traits.push(...src.traits);
+  dst.contracts.push(...src.contracts);
+  dst.views.push(...src.views);
+  dst.fns.push(...src.fns);
+  if (src.externFns?.length) (dst.externFns ??= []).push(...src.externFns);
+  if (src.hostFns?.length) (dst.hostFns ??= []).push(...src.hostFns);
+  dst.inputs.push(...src.inputs);
+  dst.vars.push(...src.vars);
+  dst.secrets.push(...src.secrets);
+  dst.states.push(...src.states);
+  dst.topStmts.push(...src.topStmts);
+}
+
+/**
+ * Evaluates top-level compile-time `if`/`match` declaration blocks on `target.*`
+ * and splices ONLY the winning declarations into `prog`, recursively.
+ */
+export function lowerTargetConditionalsInProgram(prog: Program, target: CompileTarget): Program {
+  let out: Program = prog;
+  if (prog.conditionalDecls && prog.conditionalDecls.length > 0) {
+    out = {
+      ...prog,
+      uses: [...prog.uses],
+      imports: [...prog.imports],
+      consts: [...(prog.consts ?? [])],
+      enums: [...(prog.enums ?? [])],
+      bitsets: [...(prog.bitsets ?? [])],
+      structs: [...(prog.structs ?? [])],
+      impls: [...(prog.impls ?? [])],
+      policies: [...prog.policies],
+      traits: [...prog.traits],
+      contracts: [...prog.contracts],
+      views: [...prog.views],
+      fns: [...prog.fns],
+      externFns: [...(prog.externFns ?? [])],
+      hostFns: [...(prog.hostFns ?? [])],
+      inputs: [...prog.inputs],
+      vars: [...prog.vars],
+      secrets: [...prog.secrets],
+      states: [...prog.states],
+      topStmts: [...prog.topStmts],
+      conditionalDecls: [],
+    };
+    for (const cd of prog.conditionalDecls) {
+      if (cd.kind === "if") {
+        const res = evalTargetBoolExpr(cd.cond, target);
+        if (res === true) {
+          spliceProgram(out, lowerTargetConditionalsInProgram(cd.thenProg, target));
+        } else if (res === false && cd.elseProg) {
+          spliceProgram(out, lowerTargetConditionalsInProgram(cd.elseProg, target));
+        }
+      } else {
+        const tk = getTargetMatchKind(cd.subject);
+        if (tk) {
+          for (const arm of cd.arms) {
+            if (evalTargetPattern(arm.pattern, tk, target)) {
+              spliceProgram(out, lowerTargetConditionalsInProgram(arm.prog, target));
+              break;
+            }
+          }
+        }
+      }
+    }
+  }
+  return lowerTargetMatchesInProgram(out, target);
+}
+
 export function lowerTargetMatchesInProgram(prog: Program, target: CompileTarget): Program {
-  let found = false;
-  for (const inp of prog.inputs) if (hasTargetMatchInExpr(inp.defaultExpr)) { found = true; break; }
+  let found = Boolean(prog.conditionalDecls && prog.conditionalDecls.length > 0);
+  if (!found) for (const c of prog.consts ?? []) if (hasTargetMatchInExpr(c.value)) { found = true; break; }
+  if (!found) for (const inp of prog.inputs) if (hasTargetMatchInExpr(inp.defaultExpr)) { found = true; break; }
   if (!found) for (const v of prog.vars) if (hasTargetMatchInExpr(v.init)) { found = true; break; }
   if (!found) for (const fn of prog.fns) if (hasTargetMatchInStmts(fn.body)) { found = true; break; }
   if (!found) for (const vw of prog.views ?? []) if (hasTargetMatchInStmts(vw.body)) { found = true; break; }
@@ -495,6 +692,7 @@ export function lowerTargetMatchesInProgram(prog: Program, target: CompileTarget
   if (!found) return prog;
   return {
     ...prog,
+    consts: (prog.consts ?? []).map((c) => ({ ...c, value: lowerTargetMatchesInExpr(c.value, target) })),
     inputs: prog.inputs.map((inp) => ({
       ...inp,
       defaultExpr: inp.defaultExpr ? lowerTargetMatchesInExpr(inp.defaultExpr, target) : undefined,

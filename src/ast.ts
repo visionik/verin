@@ -55,12 +55,47 @@ export interface FnDecl {
   unitOwner?: string;
   /** True when `export fn` (or stateless `unit` `interface` `fn`) is directly exported to WASM/C/host bindings (#46). */
   isExported?: boolean;
+  /** Set to `"C"` for `export "C" fn` native C-ABI callbacks / entrypoints (#49). */
+  exportAbi?: "C";
   /** True when declared inside a `unit` `interface { ... }` block. */
   isUnitInterface?: boolean;
   /** Struct name when lowered from a struct method. */
   methodOf?: string;
   span: Span;
 }
+
+export type ExternLinkSpec =
+  | { kind: "lib"; name: string }
+  | { kind: "framework"; name: string }
+  | { kind: "static"; name: string };
+
+export interface ExternFnDecl {
+  doc?: string;
+  name: string;
+  /** Native C symbol name (defaults to `name`, overridden by `as "sym"`). */
+  symbol: string;
+  abi: "C";
+  link?: ExternLinkSpec;
+  params: Param[];
+  returnType?: string;
+  variadic?: boolean;
+  span: Span;
+}
+
+export type ConditionalDeclBlock =
+  | {
+      kind: "if";
+      cond: Expr;
+      thenProg: Program;
+      elseProg?: Program;
+      span: Span;
+    }
+  | {
+      kind: "match";
+      subject: Expr;
+      arms: Array<{ pattern: MatchPattern; prog: Program; span: Span }>;
+      span: Span;
+    };
 
 export interface HostFnDecl {
   doc?: string;
@@ -215,6 +250,8 @@ export interface StructDecl {
   doc?: string;
   name: string;
   isObject?: boolean;
+  /** C ABI layout options from `struct(c)`, `struct(c, packed)`, `struct(c, align: N)` (#49). */
+  cLayout?: { packed?: boolean; align?: number };
   typeParams?: GenericParam[];
   parent?: string;
   fields: StructFieldDecl[];
@@ -273,6 +310,8 @@ export interface ImplDecl {
 export interface Program {
   doc?: string;
   unitName?: string;
+  /** Set to `"raw"` for `unit(raw) Name` native FFI units (#49). */
+  unitMode?: "raw";
   unitOwner?: string;
   hasUnitInterface?: boolean;
   unitInterfaceDoc?: string;
@@ -297,6 +336,8 @@ export interface Program {
   globalOnHandlers: OnHandler[];
   globalTimers: TimerHandler[];
   fns: FnDecl[];
+  externFns?: ExternFnDecl[];
+  conditionalDecls?: ConditionalDeclBlock[];
   hostFns?: HostFnDecl[];
   migrations: MigrateDecl[];
   inputs: InputDecl[];
@@ -630,11 +671,12 @@ export interface MatchArm {
 }
 
 export type Expr =
-  | { kind: "int"; value: number; span: Span }
+  | { kind: "int"; value: number; raw?: string; span: Span }
   | { kind: "float"; value: number; span: Span }
   | { kind: "bool"; value: boolean; span: Span }
   | { kind: "null"; span: Span }
   | { kind: "bytes"; value: string; span: Span }
+  | { kind: "cstr"; value: string; span: Span }
   | { kind: "bytes_lit"; hex: string; span: Span }
   | { kind: "string"; parts: StringPart[]; span: Span }
   | { kind: "raw"; tag: string; value: string; span: Span }

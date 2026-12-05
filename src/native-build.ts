@@ -1513,8 +1513,42 @@ export function buildNativeBinary(checked: CheckedProgram, options: NativeBuildO
       runtimeCacheHit = rt.cacheHit;
     }
 
-    // Step 1b: Default-deny native POSIX capability gate + link-time stripping.
+const QUARANTINED_SYS_CAPS = new Set(["sys.ffi", "sys.mem", "sys.thread"]);
+
+function collectExternLinkFlags(programs: Array<{ externFns?: Array<{ link?: { kind: "lib" | "framework" | "static"; name: string } }> }>): string[] {
+  const flags: string[] = [];
+  const seen = new Set<string>();
+  for (const prog of programs) {
+    for (const ef of prog.externFns ?? []) {
+      const link = ef.link;
+      if (!link) continue;
+      const key = `${link.kind}:${link.name}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      if (link.kind === "lib") {
+        if (link.name !== "c" && link.name !== "m") flags.push(`-l${link.name}`);
+      } else if (link.kind === "framework") {
+        if (process.platform === "darwin") flags.push("-framework", link.name);
+      } else if (link.kind === "static") {
+        if (link.name.endsWith(".a") || link.name.includes("/")) flags.push(link.name);
+        else if (process.platform === "linux") flags.push(`-l:lib${link.name}.a`);
+        else flags.push(`-l${link.name}`);
+      }
+    }
+  }
+  return flags;
+}
+
+    // Step 1b: Default-deny native POSIX & quarantined `sys.*` capability gate + link-time stripping.
     const allowSet = new Set(options.allowCapabilities ?? []);
+    const declaredSys = (checked.manifest.capabilities ?? []).filter((c) => QUARANTINED_SYS_CAPS.has(c));
+    const deniedSys = declaredSys.filter((c) => !allowSet.has(c));
+    if (deniedSys.length > 0) {
+      throw new Error(
+        `Capability policy denied: native binary requires quarantined sys capability '${deniedSys.join("', '")}', ` +
+          `which is denied by default. Grant explicitly via allowCapabilities (or --allow-cap ${deniedSys.join(",")}).`,
+      );
+    }
     const declaredPosix = (checked.manifest.capabilities ?? []).filter((c) => Object.hasOwn(NATIVE_POSIX_CAP_BITS, c));
     const deniedPosix = declaredPosix.filter((c) => !allowSet.has(c));
     if (deniedPosix.length > 0) {
@@ -1539,6 +1573,12 @@ export function buildNativeBinary(checked: CheckedProgram, options: NativeBuildO
     if (needsPool) {
       posixSources.push(join(RUNTIME_DIR, "verin_pool.c"));
     }
+    const needsSysRt =
+      kind !== "object" && (declaredSys.includes("sys.ffi") || declaredSys.includes("sys.mem"));
+    if (needsSysRt) {
+      posixSources.push(join(RUNTIME_DIR, "verin_sys.c"));
+    }
+    const sysLinkFlags = collectExternLinkFlags([checked.program]);
     const needsNativeWebGpu =
       effectiveGpuBackend === "webgpu" &&
       kind !== "object" &&
@@ -1551,6 +1591,7 @@ export function buildNativeBinary(checked: CheckedProgram, options: NativeBuildO
     const poolLinkFlags = [
       ...(needsPool ? ["-lpthread"] : []),
       ...(needsNativeWebGpu && process.platform === "linux" ? ["-ldl"] : []),
+      ...sysLinkFlags,
     ];
     const hasSanitizer =
       (options.extraCFlags ?? []).some((f) => f.startsWith("-fsanitize=")) ||
@@ -1938,11 +1979,21 @@ export function buildNativeBundle(
   const clangVersion = tc.clangVersion ?? "clang";
 
   const allowSet = new Set(options.allowCapabilities ?? []);
+  const declaredSysSet = new Set<string>();
   const declaredPosixSet = new Set<string>();
   for (const mod of normModules) {
     for (const c of mod.checked.manifest.capabilities ?? []) {
+      if (c === "sys.ffi" || c === "sys.mem" || c === "sys.thread") declaredSysSet.add(c);
       if (Object.hasOwn(NATIVE_POSIX_CAP_BITS, c)) declaredPosixSet.add(c);
     }
+  }
+  const declaredSys = [...declaredSysSet];
+  const deniedSys = declaredSys.filter((c) => !allowSet.has(c));
+  if (deniedSys.length > 0) {
+    throw new Error(
+      `Capability policy denied: native bundle requires quarantined sys capability '${deniedSys.join("', '")}', ` +
+        `which is denied by default. Grant explicitly via allowCapabilities (or --allow-cap ${deniedSys.join(",")}).`,
+    );
   }
   const declaredPosix = [...declaredPosixSet];
   const deniedPosix = declaredPosix.filter((c) => !allowSet.has(c));
@@ -1986,6 +2037,9 @@ export function buildNativeBundle(
       }
       posixFlags.push(`-DVERIN_POSIX_CAP_MASK=${mask}u`);
       posixSources.push(join(RUNTIME_DIR, "verin_posix.c"));
+    }
+    if (declaredSys.includes("sys.ffi") || declaredSys.includes("sys.mem")) {
+      posixSources.push(join(RUNTIME_DIR, "verin_sys.c"));
     }
 
     const llPaths: string[] = [];

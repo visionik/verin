@@ -1,6 +1,7 @@
 import type {
   AlwaysHandler,
   ChildRunDecl,
+  ConditionalDeclBlock,
   ConcurrentRegionDecl,
   BitsetDecl,
   BitsetFlagDecl,
@@ -10,6 +11,8 @@ import type {
   EnumDecl,
   EventSig,
   Expr,
+  ExternFnDecl,
+  ExternLinkSpec,
   FieldVisibility,
   FlowDecl,
   FlowEdgeDecl,
@@ -390,17 +393,31 @@ class Parser {
       if (
         !stopAtBrace &&
         this.isKeyword("unit") &&
-        this.peek(1).kind === "ident" &&
-        this.peek(2).kind !== "=" &&
-        this.peek(2).kind !== "(" &&
-        this.peek(2).kind !== "+=" &&
-        this.peek(2).kind !== "-="
+        ((this.peek(1).kind === "ident" &&
+          this.peek(2).kind !== "=" &&
+          this.peek(2).kind !== "(" &&
+          this.peek(2).kind !== "+=" &&
+          this.peek(2).kind !== "-=") ||
+          (this.peek(1).kind === "(" &&
+            this.peek(2).kind === "ident" &&
+            this.peek(2).value === "raw" &&
+            this.peek(3).kind === ")" &&
+            this.peek(4).kind === "ident"))
       ) {
         if (isFirstItem && pendingDoc && !prog.doc) {
           prog.doc = pendingDoc;
           pendingDoc = undefined;
         }
         const uSpan = this.advance().span;
+        if (this.check("(")) {
+          this.advance();
+          const modeTok = this.expect("ident");
+          if (modeTok.value !== "raw") {
+            throw new ParseError(`Unknown unit mode '${modeTok.value}'; expected 'raw'`, modeTok.span);
+          }
+          this.expect(")");
+          prog.unitMode = "raw";
+        }
         const uName = this.expect("ident").value;
         if (prog.unitName) {
           throw new ParseError(`Duplicate 'unit' declaration '${uName}' (already declared 'unit ${prog.unitName}')`, uSpan);
@@ -469,7 +486,10 @@ class Parser {
         pendingDoc = undefined;
         if (!stopAtBrace && prog.unitName) (prog.unitDeclsOutsideInterface ??= []).push({ kind: "bitset", name: d.name, span: d.span });
         prog.bitsets!.push(d);
-      } else if ((this.isKeyword("struct") || this.isKeyword("object")) && this.peek(1).kind === "ident") {
+      } else if (
+        (this.isKeyword("struct") && (this.peek(1).kind === "ident" || this.peek(1).kind === "(")) ||
+        (this.isKeyword("object") && this.peek(1).kind === "ident")
+      ) {
         const d = this.parseStructDecl();
         d.doc = pendingDoc;
         pendingDoc = undefined;
@@ -546,10 +566,27 @@ class Parser {
         this.advance();
         (prog.regionExit ??= []).push(...this.parseBlock());
       } else if (
+        this.isKeyword("extern") &&
+        this.peek(1).kind === "string" &&
+        this.peek(1).value === "C"
+      ) {
+        const decls = this.parseExternCDecls(pendingDoc);
+        pendingDoc = undefined;
+        (prog.externFns ??= []).push(...decls);
+      } else if (
         this.isKeyword("export") &&
-        (this.isKeyword("fn", 1) || (this.isKeyword("pure", 1) && this.isKeyword("fn", 2)))
+        ((this.peek(1).kind === "string" &&
+          this.peek(1).value === "C" &&
+          (this.isKeyword("fn", 2) || (this.isKeyword("pure", 2) && this.isKeyword("fn", 3)))) ||
+          this.isKeyword("fn", 1) ||
+          (this.isKeyword("pure", 1) && this.isKeyword("fn", 2)))
       ) {
         const expSpan = this.advance().span;
+        let exportAbi: "C" | undefined;
+        if (this.check("string") && this.peek().value === "C") {
+          this.advance();
+          exportAbi = "C";
+        }
         let isPure = false;
         if (this.isKeyword("pure")) {
           this.advance();
@@ -557,6 +594,7 @@ class Parser {
         }
         const d = this.parseFnDecl(!stopAtBrace);
         d.isExported = true;
+        if (exportAbi) d.exportAbi = exportAbi;
         if (isPure) {
           d.isPure = true;
           d.explicitPure = true;
@@ -785,6 +823,16 @@ class Parser {
         d.doc = pendingDoc;
         pendingDoc = undefined;
         prog.states.push(d);
+      } else if (this.isKeyword("if") && this.isTargetCondAhead()) {
+        pendingDoc = undefined;
+        (prog.conditionalDecls ??= []).push(this.parseConditionalIfDecl());
+      } else if (
+        this.isKeyword("match") &&
+        this.peek(1).kind === "ident" &&
+        this.peek(1).value === "target"
+      ) {
+        pendingDoc = undefined;
+        (prog.conditionalDecls ??= []).push(this.parseConditionalMatchDecl());
       } else {
         if (isFirstItem && pendingDoc && !prog.doc) {
           prog.doc = pendingDoc;
@@ -1895,7 +1943,10 @@ class Parser {
         d.doc = pendingDoc;
         pendingDoc = undefined;
         block.bitsets.push(d);
-      } else if ((this.isKeyword("struct") || this.isKeyword("object")) && this.peek(1).kind === "ident") {
+      } else if (
+        (this.isKeyword("struct") && (this.peek(1).kind === "ident" || this.peek(1).kind === "(")) ||
+        (this.isKeyword("object") && this.peek(1).kind === "ident")
+      ) {
         const d = this.parseStructDecl(true);
         d.doc = pendingDoc;
         pendingDoc = undefined;
@@ -2013,7 +2064,10 @@ class Parser {
         d.doc = pendingDoc;
         pendingDoc = undefined;
         block.bitsets.push(d);
-      } else if ((this.isKeyword("struct") || this.isKeyword("object")) && this.peek(1).kind === "ident") {
+      } else if (
+        (this.isKeyword("struct") && (this.peek(1).kind === "ident" || this.peek(1).kind === "(")) ||
+        (this.isKeyword("object") && this.peek(1).kind === "ident")
+      ) {
         const d = this.parseStructDecl(false);
         d.doc = pendingDoc;
         pendingDoc = undefined;
@@ -2063,6 +2117,40 @@ class Parser {
   private parseStructDecl(methodsMustBeBodyless = false): StructDecl {
     const isObject = this.isKeyword("object");
     const span = isObject ? this.expectKeyword("object").span : this.expectKeyword("struct").span;
+    let cLayout: { packed?: boolean; align?: number } | undefined;
+    if (!isObject && this.check("(")) {
+      this.advance(); // '('
+      this.skipNewlines();
+      let sawC = false;
+      let packed = false;
+      let align: number | undefined;
+      while (!this.check(")") && !this.check("eof")) {
+        const opt = this.expect("ident");
+        if (opt.value === "c") {
+          sawC = true;
+        } else if (opt.value === "packed") {
+          packed = true;
+        } else if (opt.value === "align") {
+          this.expect(":");
+          const aTok = this.expect("int");
+          align = Number(aTok.value);
+        } else {
+          throw new ParseError(`Unknown struct layout option '${opt.value}'; expected 'c', 'packed', or 'align: N'`, opt.span);
+        }
+        this.skipNewlines();
+        if (this.check(",")) {
+          this.advance();
+          this.skipNewlines();
+        } else {
+          break;
+        }
+      }
+      this.expect(")");
+      if (!sawC) {
+        throw new ParseError("Parametric struct(...) requires 'c' layout option (e.g. 'struct(c)' or 'struct(c, packed)')", span);
+      }
+      cLayout = { ...(packed ? { packed: true } : {}), ...(align !== undefined ? { align } : {}) };
+    }
     const name = this.expect("ident").value;
     const typeParams = this.parseGenericParams();
     if (typeParams) this.parsedGenericTypeNames.add(name);
@@ -2149,12 +2237,189 @@ class Parser {
         ...(isObject ? { isObject: true } : {}),
         ...(typeParams ? { typeParams } : {}),
         ...(parent ? { parent } : {}),
+        ...(cLayout ? { cLayout } : {}),
         fields,
         ...(methods.length > 0 ? { methods } : {}),
         ...(invariants.length > 0 ? { invariants } : {}),
         span,
       };
     });
+  }
+
+  private parseExternCDecls(blockDoc?: string): ExternFnDecl[] {
+    const startSpan = this.expectKeyword("extern").span;
+    const abiTok = this.expect("string");
+    if (abiTok.value !== "C") {
+      throw new ParseError(`Unsupported extern ABI '${abiTok.value}'; expected "C"`, abiTok.span);
+    }
+    let link: ExternLinkSpec | undefined;
+    if (this.isKeyword("from")) {
+      this.advance();
+      if (this.check("string")) {
+        link = { kind: "lib", name: this.advance().value };
+      } else if (this.isKeyword("framework")) {
+        this.advance();
+        this.expect("(");
+        const fw = this.expect("string").value;
+        this.expect(")");
+        link = { kind: "framework", name: fw };
+      } else if (this.isKeyword("static")) {
+        this.advance();
+        this.expect("(");
+        const st = this.expect("string").value;
+        this.expect(")");
+        link = { kind: "static", name: st };
+      } else {
+        const bad = this.peek();
+        throw new ParseError(`Expected library string, framework("..."), or static("...") after 'extern "C" from', got '${bad.value}'`, bad.span);
+      }
+    }
+
+    const parseOneExternFn = (doc?: string): ExternFnDecl => {
+      const fnSpan = this.expectKeyword("fn").span;
+      const name = this.expect("ident").value;
+      const params: Param[] = [];
+      let variadic = false;
+      this.expect("(");
+      this.skipNewlines();
+      while (!this.check(")") && !this.check("eof")) {
+        if (this.check("...")) {
+          this.advance();
+          variadic = true;
+          this.skipNewlines();
+          break;
+        }
+        let mutable = false;
+        if (this.isKeyword("var") && this.peek(1).kind === "ident") {
+          this.advance();
+          mutable = true;
+        }
+        const pName = this.expect("ident").value;
+        let typeName: string | undefined;
+        if (this.check(":")) {
+          this.advance();
+          typeName = this.parseTypeName();
+        }
+        params.push({ name: pName, typeName, mutable: mutable || undefined });
+        this.skipNewlines();
+        if (this.check(",")) {
+          this.advance();
+          this.skipNewlines();
+        } else {
+          break;
+        }
+      }
+      this.expect(")");
+      let returnType: string | undefined;
+      if (this.check(":")) {
+        this.advance();
+        returnType = this.parseTypeName();
+      }
+      let symbol = name;
+      if (this.isKeyword("as")) {
+        this.advance();
+        symbol = this.expect("string").value;
+      }
+      return {
+        ...(doc ? { doc } : {}),
+        name,
+        symbol,
+        abi: "C",
+        ...(link ? { link } : {}),
+        params,
+        ...(returnType ? { returnType } : {}),
+        ...(variadic ? { variadic: true } : {}),
+        span: fnSpan,
+      };
+    };
+
+    this.skipNewlines();
+    if (this.isKeyword("fn")) {
+      return [parseOneExternFn(blockDoc)];
+    }
+    this.expect("{");
+    const decls: ExternFnDecl[] = [];
+    this.skipSeps();
+    let pendingDoc: string | undefined;
+    while (!this.check("}") && !this.check("eof")) {
+      if (this.check("doc_comment")) {
+        const txt = this.advance().value;
+        pendingDoc = pendingDoc ? `${pendingDoc}\n${txt}` : txt;
+        this.skipSeps();
+        continue;
+      }
+      decls.push(parseOneExternFn(pendingDoc ?? blockDoc));
+      pendingDoc = undefined;
+      this.skipSeps();
+    }
+    this.expect("}");
+    if (decls.length === 0) {
+      throw new ParseError("Empty 'extern \"C\" { ... }' block", startSpan);
+    }
+    return decls;
+  }
+
+  private isTargetCondAhead(): boolean {
+    // Look ahead from `if` until the opening `{` to see if `target` appears in the condition.
+    for (let off = 1; off < 64; off++) {
+      const tk = this.peek(off);
+      if (tk.kind === "eof" || tk.kind === "{") return false;
+      if (tk.kind === "ident" && tk.value === "target") return true;
+    }
+    return false;
+  }
+
+  private parseConditionalIfDecl(): ConditionalDeclBlock {
+    const span = this.expectKeyword("if").span;
+    const cond = this.parseCondExpr();
+    this.expect("{");
+    const thenProg = this.parseProgram(true);
+    this.expect("}");
+    this.skipNewlines();
+    let elseProg: Program | undefined;
+    if (this.isKeyword("else")) {
+      this.advance();
+      this.skipNewlines();
+      if (this.isKeyword("if")) {
+        const nested = this.parseConditionalIfDecl();
+        elseProg = {
+          uses: [], imports: [], consts: [], enums: [], bitsets: [], structs: [], impls: [],
+          policies: [], traits: [], contracts: [], hasTraits: [], views: [],
+          globalOnHandlers: [], globalTimers: [], fns: [], migrations: [], inputs: [],
+          vars: [], secrets: [], frames: [], grammars: [], invariants: [],
+          eventuallyProps: [], ensures: [], accepts: [], emits: [], states: [],
+          machines: [], protocols: [], edges: [], flows: [], tests: [], topStmts: [],
+          conditionalDecls: [nested],
+        };
+      } else {
+        this.expect("{");
+        elseProg = this.parseProgram(true);
+        this.expect("}");
+      }
+    }
+    return { kind: "if", cond, thenProg, ...(elseProg ? { elseProg } : {}), span };
+  }
+
+  private parseConditionalMatchDecl(): ConditionalDeclBlock {
+    const span = this.expectKeyword("match").span;
+    const subject = this.parseCondExpr();
+    this.expect("{");
+    const arms: Array<{ pattern: MatchPattern; prog: Program; span: Span }> = [];
+    this.skipSeps();
+    while (!this.check("}") && !this.check("eof")) {
+      const armSpan = this.peek().span;
+      const pattern = this.parseMatchPattern(true);
+      this.expect("=>");
+      this.skipNewlines();
+      this.expect("{");
+      const prog = this.parseProgram(true);
+      this.expect("}");
+      arms.push({ pattern, prog, span: armSpan });
+      if (this.check(",")) this.advance();
+      this.skipSeps();
+    }
+    this.expect("}");
+    return { kind: "match", subject, arms, span };
   }
 
   private parseInputDecl(): InputDecl {
@@ -4121,7 +4386,7 @@ class Parser {
 
     if (t.kind === "int") {
       this.advance();
-      return { kind: "int", value: Number(t.value), span: t.span };
+      return { kind: "int", value: Number(t.value), raw: t.value, span: t.span };
     }
     if (t.kind === "float") {
       this.advance();
@@ -4138,6 +4403,10 @@ class Parser {
     if (t.kind === "bytes") {
       this.advance();
       return { kind: "bytes", value: t.value, span: t.span };
+    }
+    if (t.kind === "cstr") {
+      this.advance();
+      return { kind: "cstr", value: t.value, span: t.span };
     }
     if (t.kind === "string") {
       this.advance();

@@ -2,6 +2,7 @@ import { parse, parseResilient } from "./parser.ts";
 import { resolveProgramImports, type ModuleResolveOptions } from "./modules.ts";
 import { check, checkFlagHygiene, type CheckedProgram, type Diagnostic, type FlagRegistryEntry, type SymbolIndex } from "./checker.ts";
 import { emitWasm, type EmitWasmOptions, type ExecutionMode, type FuelMeteringMode } from "./wasm-emit.ts";
+import { defaultWasmTarget } from "./target.ts";
 import { buildIr, formatIrSummary, type BuildIrOptions, type IrFieldSlot, type IrModule, type IrType } from "./ir.ts";
 import { emitCHeader, emitLlvm, normalizeSymbolPrefix, type EmitLlvmOptions } from "./llvm-emit.ts";
 import {
@@ -475,7 +476,7 @@ export class CompileError extends Error {
 
 export function compile(source: string, options: CompileOptions = {}): CompileResult {
   const ast = resolveProgramImports(parse(source), options);
-  const checked = check(ast);
+  const checked = check(ast, { target: options.target ?? defaultWasmTarget() });
   const errors = checked.diagnostics.filter((d) => d.severity === "error");
   if (errors.length > 0) {
     throw new CompileError(checked.diagnostics, source);

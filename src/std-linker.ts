@@ -758,7 +758,9 @@ export function linkStdlib(program: Program, options: StdLinkOptions = {}): Prog
           }
 
           // 2. Unambiguous instance method chains: `b.hex.encode()`, `b.base64.url.encode()`, `b.crc32()`, etc.
-          if (chain.length >= 1) {
+          // Never rewrite `sys.*` capability calls (e.g. `sys.mem.copy`, `sys.ffi.*`, `sys.thread.*`) as std methods.
+          const isSysRoot = root.kind === "ident" && root.name === "sys" && !scopeShadow.has("sys");
+          if (chain.length >= 1 && !isSysRoot) {
             // Try longest suffix of chain first (up to 3 parts, e.g. `base64.url.encode`)
             for (let k = Math.min(3, chain.length); k >= 1; k--) {
               const suffix = chain.slice(chain.length - k).join(".");

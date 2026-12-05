@@ -11,7 +11,8 @@ import {
 } from "./compose.ts";
 import { buildPolicyTable, extractRetryPolicyData, type PolicyTable, type RetryPolicyData } from "./policy.ts";
 import { typecheckProgram } from "./typecheck.ts";
-import { getTargetMatchKind, matchArmHasWildcard } from "./target.ts";
+import { defaultLlvmTarget, getTargetMatchKind, lowerTargetConditionalsInProgram, matchArmHasWildcard, type CompileTarget } from "./target.ts";
+import { computeCStructLayout, isCAbiType } from "./c-abi.ts";
 import { parseAndValidateWat } from "./wat.ts";
 import { analyzeFnPurity, astLiteralToCtVal, findImpureInExpr, tryEvalComptimeConst } from "./comptime.ts";
 import { lowerImplProtocols } from "./protocols.ts";
@@ -169,6 +170,9 @@ const KNOWN_CAPABILITIES = new Set([
   "clock",
   "rand",
   "gpu",
+  "sys.ffi",
+  "sys.mem",
+  "sys.thread",
 ]);
 const WRITE_OPS = new Set([
   "fs.write",
@@ -232,7 +236,11 @@ function extractDottedPath(expr: Expr): string[] | null {
   return null;
 }
 
-export function check(rawProgram: Program): CheckedProgram {
+export interface CheckOptions {
+  target?: CompileTarget;
+}
+
+export function check(rawProgram: Program, options: CheckOptions = {}): CheckedProgram {
   const diagnostics: Diagnostic[] = [];
   const symbols: SymbolIndex = { defs: [], refs: [] };
 
@@ -296,6 +304,12 @@ export function check(rawProgram: Program): CheckedProgram {
   }
   for (const co of rawProgram.contracts ?? []) {
     symbols.defs.push({ name: co.name, kind: "contract", detail: `contract ${co.name}`, span: co.span });
+  }
+
+  // Prune compile-time `if`/`match` on `target.*` (both top-level declaration blocks and function-body branches)
+  // BEFORE light-oop, stdlib linking, and type-checking so dead OS-specific symbols never fail validation (#49).
+  if (options.target || (effectiveProgram.conditionalDecls && effectiveProgram.conditionalDecls.length > 0)) {
+    effectiveProgram = lowerTargetConditionalsInProgram(effectiveProgram, options.target ?? defaultLlvmTarget());
   }
 
   // Lower hierarchical `run ChildMachine(...)` and `parallel`/`race` orthogonal regions FIRST
@@ -493,6 +507,99 @@ export function check(rawProgram: Program): CheckedProgram {
   for (const acc of effectiveProgram.accepts) ensureEvent(acc.name);
 
   const declaredCaps = new Set(effectiveProgram.uses);
+  const hasSysCap = (cap: string) => declaredCaps.has(cap);
+  const hasAnySysCap = declaredCaps.has("sys.ffi") || declaredCaps.has("sys.mem") || declaredCaps.has("sys.thread");
+
+  // Quarantine gate #1: `sys.*` capabilities are strictly forbidden on WASM targets (#49).
+  if (options.target?.backend === "wasm") {
+    for (const sc of ["sys.ffi", "sys.mem", "sys.thread"]) {
+      if (declaredCaps.has(sc)) {
+        diagnostics.push({
+          severity: "error",
+          message: `Capability '${sc}' is quarantined to native targets (--target native) and forbidden in WASM builds`,
+        });
+      }
+    }
+  }
+
+  // Quarantine gate #2: `unit(raw)`, `struct(c)`, `extern "C"`, and `export "C" fn` require explicit `use sys.*`.
+  if (effectiveProgram.unitMode === "raw" && !hasAnySysCap) {
+    diagnostics.push({
+      severity: "error",
+      message: `unit(raw) '${effectiveProgram.unitName ?? ""}' requires 'use sys.ffi' or 'use sys.mem'`,
+    });
+  }
+  const cStructs = new Map<string, (typeof effectiveProgram.structs extends Array<infer T> | undefined ? T : never)>();
+  for (const st of effectiveProgram.structs ?? []) {
+    if (st.cLayout) {
+      cStructs.set(st.name, st);
+      if (!hasSysCap("sys.ffi") && !hasSysCap("sys.mem")) {
+        diagnostics.push({
+          severity: "error",
+          message: `struct(c) '${st.name}' requires 'use sys.ffi' or 'use sys.mem'`,
+          span: st.span,
+        });
+      }
+      if (st.cLayout.align !== undefined && (st.cLayout.align <= 0 || (st.cLayout.align & (st.cLayout.align - 1)) !== 0)) {
+        diagnostics.push({
+          severity: "error",
+          message: `struct(c, align: ${st.cLayout.align}) '${st.name}' alignment must be a positive power of 2`,
+          span: st.span,
+        });
+      }
+    }
+  }
+  for (const st of cStructs.values()) {
+    for (const f of st.fields) {
+      if (!isCAbiType(f.typeName, cStructs)) {
+        diagnostics.push({
+          severity: "error",
+          message: `struct(c) '${st.name}' field '${f.name}: ${f.typeName}' is not a valid C-ABI type (only fixed scalars, Ptr[T], PtrMut[T], FnPtr[...], fixed T[N], and struct(c) are allowed)`,
+          span: f.span,
+        });
+      }
+    }
+    try {
+      computeCStructLayout(st.name, cStructs);
+    } catch (err: any) {
+      diagnostics.push({ severity: "error", message: String(err?.message ?? err), span: st.span });
+    }
+  }
+  for (const ef of effectiveProgram.externFns ?? []) {
+    if (!hasSysCap("sys.ffi")) {
+      diagnostics.push({
+        severity: "error",
+        message: `extern "C" fn '${ef.name}' requires 'use sys.ffi'`,
+        span: ef.span,
+      });
+    }
+    for (const p of ef.params) {
+      if (p.typeName && !isCAbiType(p.typeName, cStructs)) {
+        diagnostics.push({
+          severity: "error",
+          message: `extern "C" fn '${ef.name}' parameter '${p.name}: ${p.typeName}' is not a valid C-ABI type`,
+          span: ef.span,
+        });
+      }
+    }
+    if (ef.returnType && ef.returnType.trim() !== "void" && !isCAbiType(ef.returnType, cStructs)) {
+      diagnostics.push({
+        severity: "error",
+        message: `extern "C" fn '${ef.name}' return type '${ef.returnType}' is not a valid C-ABI type`,
+        span: ef.span,
+      });
+    }
+  }
+  for (const fn of effectiveProgram.fns) {
+    if (fn.exportAbi === "C" && !hasSysCap("sys.ffi")) {
+      diagnostics.push({
+        severity: "error",
+        message: `export "C" fn '${fn.name}' requires 'use sys.ffi'`,
+        span: fn.span,
+      });
+    }
+  }
+
   const usedCaps = new Set<string>();
   const usedFlags: Array<{ key: string; span: Span }> = [];
   let hasWrites = false;
@@ -1615,6 +1722,7 @@ export function check(rawProgram: Program): CheckedProgram {
   const declaredFnNames = new Set<string>([
     ...effectiveProgram.fns.map((f) => f.name),
     ...(effectiveProgram.hostFns ?? []).map((h) => h.name),
+    ...(effectiveProgram.externFns ?? []).map((e) => e.name),
   ]);
   const declaredViewNames = new Set<string>(effectiveProgram.views.map((v) => v.name));
   const declaredTypeNames = new Set<string>([
@@ -1627,7 +1735,7 @@ export function check(rawProgram: Program): CheckedProgram {
     "in", "inState", "in_state", "bytes", "Cursor", "bitset", "map", "lru", "range",
     "ok", "fail", "min", "max", "abs", "floor", "ceil", "round", "log",
     "assert", "sum", "any", "all",
-    "i8", "u8", "i16", "u16", "i32", "u32", "i64", "u64", "f32", "f64",
+    "i8", "u8", "i16", "u16", "i32", "u32", "i64", "u64", "isize", "usize", "f32", "f64",
   ]);
   const PIPE_CALLABLE_VERBS = new Set(["map", "where", "find", "count", "takeWhile", "unique", "uniq", "par", "parallel"]);
   const PIPE_BUILTIN_FNS = new Set(["int", "float", "num", "str", "bool", "len", "keys", "values", "type_of"]);
@@ -1661,6 +1769,9 @@ export function check(rawProgram: Program): CheckedProgram {
 
   const checkExpr = (expr: Expr, fromState = ""): void => {
     switch (expr.kind) {
+      case "cstr":
+        requireCap("sys.ffi", expr.span, "cstr");
+        break;
       case "string":
         for (const p of expr.parts) if (p.kind === "expr") checkExpr(p.expr, fromState);
         return;
@@ -1735,7 +1846,12 @@ export function check(rawProgram: Program): CheckedProgram {
         if (dotted && dotted.length >= 2) {
           const ns = dotted[0];
           const op = dotted.join(".");
-          if (KNOWN_CAPABILITIES.has(ns) && !activeLocals.has(ns)) requireCap(ns, expr.span, op);
+          if (ns === "sys" && !activeLocals.has("sys")) {
+            const sysCap = `sys.${dotted[1]}`;
+            if (KNOWN_CAPABILITIES.has(sysCap)) requireCap(sysCap, expr.span, op);
+          } else if (KNOWN_CAPABILITIES.has(ns) && !activeLocals.has(ns)) {
+            requireCap(ns, expr.span, op);
+          }
           if (op === "path.join" && !activeLocals.has("path") && expr.args.length >= 3 && expr.namedArgs.length === 0) {
             // Fold variadic `path.join(a, b, c, ...)` left into nested 2-arg joins for full 3-engine parity!
             let acc: Expr = {

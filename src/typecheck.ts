@@ -66,6 +66,8 @@ function normalizeType(name?: string, ctx?: TypeCtx): TypeTag {
     case "u32":
     case "i64":
     case "u64":
+    case "isize":
+    case "usize":
       return "int";
     case "float":
     case "f32":
@@ -187,6 +189,15 @@ export function typecheckProgram(prog: Program, diagnostics: TypeDiagnostic[]): 
       returnType: hf.returnType,
       body: [],
       span: hf.span,
+    });
+  }
+  for (const ef of prog.externFns ?? []) {
+    fnMap.set(ef.name, {
+      name: ef.name,
+      params: ef.params,
+      returnType: ef.returnType,
+      body: [],
+      span: ef.span,
     });
   }
   // Register parameterized views as callable read-only functions in typecheck!
@@ -762,7 +773,7 @@ function inferExpr(
       // Built-in conversions
       if (expr.callee.kind === "ident") {
         if (expr.callee.name === "str") return "str";
-        if (["int", "i8", "u8", "i16", "u16", "i32", "u32", "i64", "u64", "len"].includes(expr.callee.name)) return "int";
+        if (["int", "i8", "u8", "i16", "u16", "i32", "u32", "i64", "u64", "isize", "usize", "len"].includes(expr.callee.name)) return "int";
         if (["float", "f32", "f64"].includes(expr.callee.name)) return "float";
         if (expr.callee.name === "bool") return "bool";
         if (expr.callee.name === "type_of") return "str";
