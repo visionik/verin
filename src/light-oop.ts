@@ -2726,6 +2726,7 @@ export function lowerLightOop(rawProg: Program, diagnostics: LightOopDiagnostic[
     const rootName = cur.name;
     let curNom = env.get(rootName) ?? rootNominal.get(rootName);
     if (!curNom || !structMap.has(curNom)) return null;
+    if (structMap.get(curNom)?.cLayout) return null;
 
     // Walk down intermediate fields to find the target struct & field
     const structsAlongPath: Array<{ structName: string; field: string }> = [];

@@ -12,7 +12,7 @@ import {
 import { buildPolicyTable, extractRetryPolicyData, type PolicyTable, type RetryPolicyData } from "./policy.ts";
 import { typecheckProgram } from "./typecheck.ts";
 import { defaultLlvmTarget, getTargetMatchKind, lowerTargetConditionalsInProgram, matchArmHasWildcard, type CompileTarget } from "./target.ts";
-import { computeCStructLayout, isCAbiType } from "./c-abi.ts";
+import { computeCStructLayout, isCAbiType, isSysThreadHandleType, parseAtomicType } from "./c-abi.ts";
 import { parseAndValidateWat } from "./wat.ts";
 import { analyzeFnPurity, astLiteralToCtVal, findImpureInExpr, tryEvalComptimeConst } from "./comptime.ts";
 import { lowerImplProtocols } from "./protocols.ts";
@@ -533,10 +533,10 @@ export function check(rawProgram: Program, options: CheckOptions = {}): CheckedP
   for (const st of effectiveProgram.structs ?? []) {
     if (st.cLayout) {
       cStructs.set(st.name, st);
-      if (!hasSysCap("sys.ffi") && !hasSysCap("sys.mem")) {
+      if (!hasAnySysCap) {
         diagnostics.push({
           severity: "error",
-          message: `struct(c) '${st.name}' requires 'use sys.ffi' or 'use sys.mem'`,
+          message: `struct(c) '${st.name}' requires 'use sys.ffi', 'use sys.mem', or 'use sys.thread'`,
           span: st.span,
         });
       }
@@ -551,10 +551,17 @@ export function check(rawProgram: Program, options: CheckOptions = {}): CheckedP
   }
   for (const st of cStructs.values()) {
     for (const f of st.fields) {
+      if ((parseAtomicType(f.typeName) !== null || isSysThreadHandleType(f.typeName)) && !hasSysCap("sys.thread")) {
+        diagnostics.push({
+          severity: "error",
+          message: `struct(c) '${st.name}' field '${f.name}: ${f.typeName}' requires 'use sys.thread'`,
+          span: f.span,
+        });
+      }
       if (!isCAbiType(f.typeName, cStructs)) {
         diagnostics.push({
           severity: "error",
-          message: `struct(c) '${st.name}' field '${f.name}: ${f.typeName}' is not a valid C-ABI type (only fixed scalars, Ptr[T], PtrMut[T], FnPtr[...], fixed T[N], and struct(c) are allowed)`,
+          message: `struct(c) '${st.name}' field '${f.name}: ${f.typeName}' is not a valid C-ABI type (only fixed scalars, Ptr[T], PtrMut[T], FnPtr[...], Atomic[T], Thread/Mutex/Cond, fixed T[N], and struct(c) are allowed)`,
           span: f.span,
         });
       }
@@ -591,10 +598,10 @@ export function check(rawProgram: Program, options: CheckOptions = {}): CheckedP
     }
   }
   for (const fn of effectiveProgram.fns) {
-    if (fn.exportAbi === "C" && !hasSysCap("sys.ffi")) {
+    if (fn.exportAbi === "C" && !hasSysCap("sys.ffi") && !hasSysCap("sys.thread")) {
       diagnostics.push({
         severity: "error",
-        message: `export "C" fn '${fn.name}' requires 'use sys.ffi'`,
+        message: `export "C" fn '${fn.name}' requires 'use sys.ffi' or 'use sys.thread'`,
         span: fn.span,
       });
     }
@@ -1849,6 +1856,8 @@ export function check(rawProgram: Program, options: CheckOptions = {}): CheckedP
           if (ns === "sys" && !activeLocals.has("sys")) {
             const sysCap = `sys.${dotted[1]}`;
             if (KNOWN_CAPABILITIES.has(sysCap)) requireCap(sysCap, expr.span, op);
+          } else if ((ns === "Mutex" || ns === "Cond" || ns === "Thread") && !activeLocals.has(ns) && !declaredTypeNames.has(ns)) {
+            requireCap("sys.thread", expr.span, op);
           } else if (KNOWN_CAPABILITIES.has(ns) && !activeLocals.has(ns)) {
             requireCap(ns, expr.span, op);
           }

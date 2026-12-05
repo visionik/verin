@@ -25,9 +25,16 @@
 #include <unistd.h>
 
 #if defined(__GNUC__) || defined(__clang__)
-extern int verin_cancel_init(VerinCancelToken* tok, int64_t timeout_ms) __attribute__((weak));
-extern void verin_cancel_trigger(VerinCancelToken* tok, uint32_t reason) __attribute__((weak));
-extern void verin_cancel_destroy(VerinCancelToken* tok) __attribute__((weak));
+__attribute__((weak)) int verin_cancel_init(VerinCancelToken* tok, int64_t timeout_ms) {
+  (void)tok; (void)timeout_ms;
+  return 0;
+}
+__attribute__((weak)) void verin_cancel_trigger(VerinCancelToken* tok, uint32_t reason) {
+  (void)tok; (void)reason;
+}
+__attribute__((weak)) void verin_cancel_destroy(VerinCancelToken* tok) {
+  (void)tok;
+}
 #endif
 
 static void pool_cancel_init(VerinCancelToken* tok, int64_t timeout_ms) {

@@ -19,8 +19,10 @@ import {
   getCTypeInfo,
   isCPointerType,
   isCScalarType,
+  isSysThreadHandleType,
   lowerCParam,
   lowerCReturn,
+  parseAtomicType,
   parseCFixedArrayType,
   scalarCParamLlvmType,
   unwrapCPointerPointee,
@@ -41,6 +43,7 @@ export interface SysLlvmContext {
   enabled: boolean;
   hasSysFfi: boolean;
   hasSysMem: boolean;
+  hasSysThread: boolean;
   arch: CAbiArch;
   cStructs: Map<string, StructDecl>;
   cLayouts: Map<string, CStructLayout>;
@@ -48,12 +51,15 @@ export interface SysLlvmContext {
   exportCFns: Map<string, FnDecl>;
   /** True when module needs `@llvm.memcpy.p0.p0.i64` declaration. */
   needsMemcpy: boolean;
+  /** Auto-generated `ptr (ptr)` trampolines for `sys.thread.spawn(export_c_fn, arg)`. */
+  threadTrampolines: Map<string, string>;
 }
 
 export function buildSysLlvmContext(checked: CheckedProgram, arch: CAbiArch): SysLlvmContext {
   const caps = new Set(checked.manifest.capabilities ?? []);
   const hasSysFfi = caps.has("sys.ffi");
   const hasSysMem = caps.has("sys.mem");
+  const hasSysThread = caps.has("sys.thread");
   const cStructs = new Map<string, StructDecl>();
   const cLayouts = new Map<string, CStructLayout>();
   for (const st of checked.program.structs ?? []) {
@@ -70,17 +76,20 @@ export function buildSysLlvmContext(checked: CheckedProgram, arch: CAbiArch): Sy
   for (const fn of checked.program.fns) {
     if (fn.exportAbi === "C") exportCFns.set(fn.name, fn);
   }
-  const enabled = hasSysFfi || hasSysMem || cStructs.size > 0 || externFns.size > 0 || exportCFns.size > 0;
+  const enabled =
+    hasSysFfi || hasSysMem || hasSysThread || cStructs.size > 0 || externFns.size > 0 || exportCFns.size > 0;
   return {
     enabled,
     hasSysFfi,
     hasSysMem,
+    hasSysThread,
     arch,
     cStructs,
     cLayouts,
     externFns,
     exportCFns,
     needsMemcpy: enabled,
+    threadTrampolines: new Map(),
   };
 }
 
@@ -95,7 +104,7 @@ export function emitSysModuleHeader(ctx: SysLlvmContext): { typeDefs: string[]; 
   if (ctx.needsMemcpy) {
     decls.push(`declare void @llvm.memcpy.p0.p0.i64(ptr noalias nocapture writeonly, ptr noalias nocapture readonly, i64, i1 immarg)`);
   }
-  if (ctx.hasSysFfi || ctx.hasSysMem) {
+  if (ctx.hasSysFfi || ctx.hasSysMem || ctx.hasSysThread) {
     decls.push(
       `declare ptr @verin_sys_cstr_with_prep(ptr, i64, ptr, i32, ptr)`,
       `declare ptr @verin_sys_cstr_alloc(ptr, i64)`,
@@ -108,6 +117,28 @@ export function emitSysModuleHeader(ctx: SysLlvmContext): { typeDefs: string[]; 
       `declare void @verin_sys_mem_free(ptr)`,
       `declare ptr @verin_sys_mem_map(i64, i32, i32)`,
       `declare i32 @verin_sys_mem_unmap(ptr, i64)`,
+    );
+  }
+  if (ctx.hasSysThread) {
+    decls.push(
+      `declare ptr @verin_sys_thread_spawn(ptr, ptr)`,
+      `declare i64 @verin_sys_thread_join(ptr)`,
+      `declare i32 @verin_sys_thread_detach(ptr)`,
+      `declare i32 @verin_sys_thread_pin(ptr, i32)`,
+      `declare i32 @verin_sys_thread_set_name(ptr, ptr)`,
+      `declare i64 @verin_sys_thread_id()`,
+      `declare void @verin_sys_thread_sleep_ms(i64)`,
+      `declare void @verin_sys_thread_yield()`,
+      `declare ptr @verin_sys_mutex_new()`,
+      `declare void @verin_sys_mutex_free(ptr)`,
+      `declare void @verin_sys_mutex_lock(ptr)`,
+      `declare void @verin_sys_mutex_unlock(ptr)`,
+      `declare i32 @verin_sys_mutex_try_lock(ptr)`,
+      `declare ptr @verin_sys_cond_new()`,
+      `declare void @verin_sys_cond_free(ptr)`,
+      `declare i32 @verin_sys_cond_wait(ptr, ptr, i64)`,
+      `declare void @verin_sys_cond_notify_one(ptr)`,
+      `declare void @verin_sys_cond_notify_all(ptr)`,
     );
   }
   const declaredExternSyms = new Set<string>(BUILTIN_LLVM_DECL_SYMS);
@@ -273,6 +304,7 @@ export class LlvmSysEmitter {
   memViewSlots = new Map<string, string>();
   cStructSlots = new Map<string, { ptr: string; layout: CStructLayout }>();
   i64Slots = new Map<string, { ptr: string; unsigned: boolean }>();
+  atomicSlots = new Map<string, { ptr: string; elemType: string }>();
   /** When inside `export "C" fn`, stores return lowering info so `return <expr>` lowers directly to C ABI. */
   exportCReturn?: { returnType?: string; retLow: CReturnLowering; sretPtr?: string };
 
@@ -288,7 +320,49 @@ export class LlvmSysEmitter {
 
   isNativeSysExpr(e: Expr): boolean {
     if (!this.ctx.enabled) return false;
-    return this.isPtrExpr(e) || this.isMemViewExpr(e) || this.getCStructExprType(e) !== null || this.isI64SysExpr(e);
+    return (
+      this.isPtrExpr(e) ||
+      this.isMemViewExpr(e) ||
+      this.getCStructExprType(e) !== null ||
+      this.getAtomicElemType(e) !== null ||
+      this.isI64SysExpr(e)
+    );
+  }
+
+  /** Returns `struct(c)` name if `e` is either a by-value `struct(c)` OR a `Ptr[S]`/`PtrMut[S]` to one. */
+  getCStructDerefType(e: Expr): string | null {
+    const direct = this.getCStructExprType(e);
+    if (direct) return direct;
+    if (this.isPtrExpr(e)) {
+      const pt = this.getPtrPointee(e);
+      if (pt && this.ctx.cLayouts.has(pt)) return pt;
+    }
+    return null;
+  }
+
+  /** Returns scalar element type `T` if `e` designates an `Atomic[T]` storage location (local, struct field, or Ptr[Atomic[T]]). */
+  getAtomicElemType(e: Expr): string | null {
+    if (!this.ctx.enabled) return null;
+    if (e.kind === "ident") return this.atomicSlots.get(e.name)?.elemType ?? null;
+    if (e.kind === "prop") {
+      const cs = this.getCStructDerefType(e.object);
+      if (cs) {
+        const fld = this.ctx.cLayouts.get(cs)?.fields.find((f) => f.name === e.prop);
+        if (fld) return parseAtomicType(fld.typeName);
+      }
+    }
+    if (e.kind === "call") {
+      const dp = dottedPath(e.callee);
+      if (dp && dp.length === 4 && dp[0] === "sys" && dp[1] === "thread" && dp[2] === "atomic") {
+        const t = dp[3]!;
+        if (parseAtomicType(`Atomic[${t}]`) !== null) return t;
+      }
+    }
+    if (this.isPtrExpr(e)) {
+      const pt = this.getPtrPointee(e);
+      if (pt) return parseAtomicType(pt);
+    }
+    return null;
   }
 
   isPtrExpr(e: Expr): boolean {
@@ -299,7 +373,7 @@ export class LlvmSysEmitter {
     }
     if (e.kind === "prop" && e.prop === "ptr" && this.isMemViewExpr(e.object)) return true;
     if (e.kind === "prop") {
-      const csn = this.getCStructExprType(e.object);
+      const csn = this.getCStructDerefType(e.object);
       if (csn) {
         const fld = this.ctx.cLayouts.get(csn)?.fields.find((f) => f.name === e.prop);
         if (fld && isCPointerType(fld.typeName)) return true;
@@ -309,7 +383,17 @@ export class LlvmSysEmitter {
       const dp = dottedPath(e.callee);
       if (dp) {
         const op = dp.join(".");
-        if (op === "sys.ffi.cstr.alloc" || op === "sys.mem.ptr") return true;
+        if (
+          op === "sys.ffi.cstr.alloc" ||
+          op === "sys.mem.ptr" ||
+          op === "sys.thread.spawn" ||
+          op === "sys.thread.mutex" ||
+          op === "sys.thread.cond" ||
+          op === "Mutex.new" ||
+          op === "Cond.new"
+        ) {
+          return true;
+        }
       }
       if (e.callee.kind === "prop" && e.callee.prop === "offset" && this.isPtrExpr(e.callee.object)) return true;
       if (e.callee.kind === "ident") {
@@ -325,10 +409,13 @@ export class LlvmSysEmitter {
     if (e.kind === "ident") return this.ptrSlots.get(e.name)?.pointee;
     if (e.kind === "prop" && e.prop === "ptr" && this.isMemViewExpr(e.object)) return "u8";
     if (e.kind === "prop") {
-      const csn = this.getCStructExprType(e.object);
+      const csn = this.getCStructDerefType(e.object);
       if (csn) {
         const fld = this.ctx.cLayouts.get(csn)?.fields.find((f) => f.name === e.prop);
-        if (fld) return unwrapCPointerPointee(fld.typeName) ?? undefined;
+        if (fld) {
+          if (isSysThreadHandleType(fld.typeName)) return fld.typeName.trim();
+          return unwrapCPointerPointee(fld.typeName) ?? undefined;
+        }
       }
     }
     if (e.kind === "call") {
@@ -336,11 +423,17 @@ export class LlvmSysEmitter {
       if (dp) {
         const op = dp.join(".");
         if (op === "sys.ffi.cstr.alloc" || op === "sys.mem.ptr") return "u8";
+        if (op === "sys.thread.spawn") return "Thread";
+        if (op === "sys.thread.mutex" || op === "Mutex.new") return "Mutex";
+        if (op === "sys.thread.cond" || op === "Cond.new") return "Cond";
       }
       if (e.callee.kind === "prop" && e.callee.prop === "offset") return this.getPtrPointee(e.callee.object);
       if (e.callee.kind === "ident") {
         const ef = this.ctx.externFns.get(e.callee.name);
-        if (ef?.returnType) return unwrapCPointerPointee(ef.returnType) ?? undefined;
+        if (ef?.returnType) {
+          if (isSysThreadHandleType(ef.returnType)) return ef.returnType.trim();
+          return unwrapCPointerPointee(ef.returnType) ?? undefined;
+        }
       }
     }
     return undefined;
@@ -385,7 +478,7 @@ export class LlvmSysEmitter {
     if (e.kind === "ident") return this.i64Slots.has(e.name);
     if (e.kind === "prop" && e.prop === "len" && this.isMemViewExpr(e.object)) return true;
     if (e.kind === "prop") {
-      const cs = this.getCStructExprType(e.object);
+      const cs = this.getCStructDerefType(e.object);
       if (cs) {
         const fld = this.ctx.cLayouts.get(cs)?.fields.find((f) => f.name === e.prop);
         if (fld && isCScalarType(fld.typeName) && fld.typeName !== "f32" && fld.typeName !== "f64" && fld.typeName !== "float" && fld.typeName !== "bool") {
@@ -403,11 +496,24 @@ export class LlvmSysEmitter {
       const dp = dottedPath(e.callee);
       if (dp) {
         const op = dp.join(".");
-        if (op === "sys.ffi.errno") return true;
+        if (op === "sys.ffi.errno" || op === "sys.thread.id" || op === "sys.mem.sizeof" || op === "sys.mem.alignof") return true;
       }
       if (e.callee.kind === "prop") {
         const p = e.callee.prop;
         if (p === "addr" && this.isPtrExpr(e.callee.object)) return true;
+        if ((p === "join" || p === "detach" || p === "pin") && this.getPtrPointee(e.callee.object) === "Thread") return true;
+        if (p === "load" || p === "swap") {
+          const at = this.getAtomicElemType(e.callee.object);
+          if (at && at !== "bool") return true;
+        }
+        if (
+          e.callee.object.kind === "prop" &&
+          e.callee.object.prop === "fetch" &&
+          ["add", "sub", "and", "or", "xor"].includes(p) &&
+          this.getAtomicElemType(e.callee.object.object) !== null
+        ) {
+          return true;
+        }
         if (p === "read" && this.isPtrExpr(e.callee.object)) {
           const pt = this.getPtrPointee(e.callee.object) ?? "u8";
           return isCScalarType(pt) && pt !== "f32" && pt !== "f64" && pt !== "float" && pt !== "bool";
@@ -444,7 +550,7 @@ export class LlvmSysEmitter {
     if (!this.ctx.enabled) return false;
     if (this.isI64SysExpr(e)) return true;
     if (e.kind === "prop") {
-      const cs = this.getCStructExprType(e.object);
+      const cs = this.getCStructDerefType(e.object);
       if (cs) {
         const fld = this.ctx.cLayouts.get(cs)?.fields.find((f) => f.name === e.prop);
         if (fld && (fld.typeName === "f32" || fld.typeName === "f64" || fld.typeName === "float")) {
@@ -492,13 +598,159 @@ export class LlvmSysEmitter {
       }
     }
     if (e.kind === "prop") {
-      const cs = this.getCStructExprType(e.object);
+      const cs = this.getCStructDerefType(e.object);
       if (cs) {
         const fld = this.ctx.cLayouts.get(cs)?.fields.find((f) => f.name === e.prop);
         if (fld && UNSIGNED_INT_TYPES.has(fld.typeName)) return true;
       }
     }
+    if (e.kind === "call") {
+      const dp = dottedPath(e.callee);
+      if (dp?.join(".") === "sys.thread.id") return true;
+      if (e.callee.kind === "prop") {
+        const at =
+          e.callee.prop === "load" || e.callee.prop === "swap"
+            ? this.getAtomicElemType(e.callee.object)
+            : e.callee.object.kind === "prop" && e.callee.object.prop === "fetch"
+              ? this.getAtomicElemType(e.callee.object.object)
+              : null;
+        if (at && UNSIGNED_INT_TYPES.has(at)) return true;
+      }
+    }
     return false;
+  }
+
+  private parseAtomicOrder(e: Expr | undefined): "monotonic" | "acquire" | "release" | "acq_rel" | "seq_cst" {
+    if (!e) return "seq_cst";
+    const name =
+      e.kind === "ident"
+        ? e.name
+        : e.kind === "prop"
+          ? e.prop
+          : e.kind === "subject_prop"
+            ? e.prop
+            : e.kind === "string" && e.parts[0]?.kind === "text"
+              ? e.parts[0].value
+              : "";
+    switch (name) {
+      case "relaxed": case "monotonic": return "monotonic";
+      case "acquire": return "acquire";
+      case "release": return "release";
+      case "acq_rel": case "acqrel": return "acq_rel";
+      case "seq": case "seq_cst": case "seqcst": default: return "seq_cst";
+    }
+  }
+
+  private getOrBuildThreadTrampoline(fnName: string): string {
+    const trampName = `__verin_thread_tramp_${fnName}`;
+    if (this.ctx.threadTrampolines.has(trampName)) return `@${trampName}`;
+    const fn = this.ctx.exportCFns.get(fnName);
+    if (!fn) return `@${fnName}`;
+    const retLow = lowerCReturn(fn.returnType, this.ctx.cStructs, this.ctx.arch, this.ctx.cLayouts);
+    const lines: string[] = [`define internal ptr @${trampName}(ptr %arg) {`, `entry:`];
+    let callArgStr = "";
+    if (fn.params.length >= 1) {
+      const p0 = fn.params[0]!;
+      const tn = (p0.typeName ?? "Ptr[u8]").trim();
+      if (isCPointerType(tn) || p0.mutable) {
+        callArgStr = `ptr %arg`;
+      } else {
+        const llTy = scalarCParamLlvmType(tn);
+        lines.push(`  %a64 = ptrtoint ptr %arg to i64`);
+        if (llTy === "i64") {
+          callArgStr = `i64 %a64`;
+        } else {
+          lines.push(`  %at = trunc i64 %a64 to ${llTy}`);
+          callArgStr = `${llTy} %at`;
+        }
+      }
+    }
+    if (retLow.kind === "void") {
+      lines.push(`  call void @${fnName}(${callArgStr})`);
+      lines.push(`  ret ptr null`);
+    } else if (retLow.kind === "direct" && retLow.llvmType === "ptr") {
+      lines.push(`  %r = call ptr @${fnName}(${callArgStr})`);
+      lines.push(`  ret ptr %r`);
+    } else if (retLow.kind === "direct" && retLow.llvmType === "i64") {
+      lines.push(`  %r = call i64 @${fnName}(${callArgStr})`);
+      lines.push(`  %rp = inttoptr i64 %r to ptr`);
+      lines.push(`  ret ptr %rp`);
+    } else if (retLow.kind === "direct" && /^i\d+$/.test(retLow.llvmType)) {
+      lines.push(`  %r = call ${retLow.llvmType} @${fnName}(${callArgStr})`);
+      lines.push(`  %r64 = sext ${retLow.llvmType} %r to i64`);
+      lines.push(`  %rp = inttoptr i64 %r64 to ptr`);
+      lines.push(`  ret ptr %rp`);
+    } else {
+      lines.push(`  call void @${fnName}(${callArgStr})`);
+      lines.push(`  ret ptr null`);
+    }
+    lines.push(`}`);
+    this.ctx.threadTrampolines.set(trampName, lines.join("\n"));
+    return `@${trampName}`;
+  }
+
+  private emitAtomicTarget(e: Expr): { ptr: string; elemType: string; llTy: string; align: number; unsigned: boolean; isBool: boolean } | null {
+    const elemType = this.getAtomicElemType(e);
+    if (!elemType) return null;
+    const info = getCTypeInfo(elemType, this.ctx.cStructs, this.ctx.cLayouts);
+    let ptr: string;
+    if (e.kind === "ident" && this.atomicSlots.has(e.name)) {
+      ptr = this.atomicSlots.get(e.name)!.ptr;
+    } else if (e.kind === "prop" && this.getCStructDerefType(e.object) !== null) {
+      ptr = this.emitCStructFieldPtr(e.object, e.prop).ptr;
+    } else {
+      ptr = this.emitCPtr(e);
+    }
+    return {
+      ptr,
+      elemType,
+      llTy: info.llvmType,
+      align: info.align,
+      unsigned: UNSIGNED_INT_TYPES.has(elemType),
+      isBool: elemType === "bool",
+    };
+  }
+
+  private emitAtomicValArg(e: Expr, target: { llTy: string; isBool: boolean }): string {
+    if (target.isBool) {
+      const b = this.h.emitBoolExpr(e);
+      const b8 = this.h.fresh("ab8");
+      this.h.emit(`${b8} = zext i1 ${b} to i8`);
+      return b8;
+    }
+    const iv = this.emitSysI64(e);
+    if (target.llTy === "i64") return iv;
+    const tr = this.h.fresh("atr");
+    this.h.emit(`${tr} = trunc i64 ${iv} to ${target.llTy}`);
+    return tr;
+  }
+
+  private emitAtomicExtendToI64(reg: string, target: { llTy: string; unsigned: boolean; isBool: boolean }): string {
+    if (target.llTy === "i64") return reg;
+    const ext = this.h.fresh("aex");
+    const op = target.unsigned || target.isBool ? "zext" : "sext";
+    this.h.emit(`${ext} = ${op} ${target.llTy} ${reg} to i64`);
+    return ext;
+  }
+
+  private emitThreadNameArg(sExpr: Expr): { ptr: string; heapSlot?: string } {
+    if (sExpr.kind === "cstr") return { ptr: this.h.internString(sExpr.value).sym };
+    if (sExpr.kind === "string" && sExpr.parts.length === 1 && sExpr.parts[0]!.kind === "text") {
+      return { ptr: this.h.internString(sExpr.parts[0]!.value).sym };
+    }
+    const sv = this.h.emitExpr(sExpr);
+    const sbuf = this.h.allocaSlot("[64 x i8]", "tnb_", 1);
+    const hslot = this.h.allocaSlot("ptr", "tnh_", 8);
+    const p = this.h.fresh("tnp");
+    this.h.emit(`${p} = call ptr @verin_sys_cstr_with_prep(ptr %m, i64 ${sv}, ptr ${sbuf}, i32 64, ptr ${hslot})`);
+    return { ptr: p, heapSlot: hslot };
+  }
+
+  private emitFreeThreadNameHeap(heapSlot?: string): void {
+    if (!heapSlot) return;
+    const hp = this.h.fresh("tnhp");
+    this.h.emit(`${hp} = load ptr, ptr ${heapSlot}, align 8`);
+    this.h.emit(`call void @verin_sys_cstr_free(ptr ${hp})`);
   }
 
   // ===================== Raw Ptr / MemView / CStruct Emitters =====================
@@ -541,7 +793,7 @@ export class LlvmSysEmitter {
       return r;
     }
     if (e.kind === "prop") {
-      const cs = this.getCStructExprType(e.object);
+      const cs = this.getCStructDerefType(e.object);
       if (cs) {
         const { ptr, field } = this.emitCStructFieldPtr(e.object, e.prop);
         if (isCPointerType(field.typeName)) {
@@ -566,6 +818,27 @@ export class LlvmSysEmitter {
           const iv = this.emitSysI64(e.args[0]!);
           const r = this.h.fresh("mp");
           this.h.emit(`${r} = inttoptr i64 ${iv} to ptr`);
+          return r;
+        }
+        if (op === "sys.thread.spawn") {
+          const fnExpr = e.args[0]!;
+          const fnPtr =
+            fnExpr.kind === "ident" && this.ctx.exportCFns.has(fnExpr.name)
+              ? this.getOrBuildThreadTrampoline(fnExpr.name)
+              : this.emitCPtr(fnExpr);
+          const argPtr = e.args[1] ? this.emitCPtr(e.args[1]!) : "null";
+          const r = this.h.fresh("th");
+          this.h.emit(`${r} = call ptr @verin_sys_thread_spawn(ptr ${fnPtr}, ptr ${argPtr})`);
+          return r;
+        }
+        if (op === "sys.thread.mutex" || op === "Mutex.new") {
+          const r = this.h.fresh("mx");
+          this.h.emit(`${r} = call ptr @verin_sys_mutex_new()`);
+          return r;
+        }
+        if (op === "sys.thread.cond" || op === "Cond.new") {
+          const r = this.h.fresh("cv");
+          this.h.emit(`${r} = call ptr @verin_sys_cond_new()`);
           return r;
         }
       }
@@ -771,19 +1044,20 @@ export class LlvmSysEmitter {
   }
 
   private emitCStructFieldPtr(obj: Expr, fieldName: string): { ptr: string; field: CFieldLayout; layout: CStructLayout } {
-    const structName = this.getCStructExprType(obj);
+    const structName = this.getCStructDerefType(obj);
     if (!structName) throw new Error(`Expected struct(c) for field '${fieldName}'`);
     const layout = this.ctx.cLayouts.get(structName)!;
     const field = layout.fields.find((f) => f.name === fieldName);
     if (!field) throw new Error(`struct(c) '${structName}' has no field '${fieldName}'`);
-    const base = this.emitCStructAddr(obj);
+    const base = this.getCStructExprType(obj) !== null ? this.emitCStructAddr(obj) : this.emitCPtr(obj);
     const fp = this.h.fresh("csfp");
     this.h.emit(`${fp} = getelementptr inbounds ${layout.llvmTypeName}, ptr ${base}, i32 0, i32 ${field.llvmFieldIdx}`);
     return { ptr: fp, field, layout };
   }
 
   private storeCValueToPtr(dstPtr: string, typeName: string, align: number, valExpr: Expr): void {
-    const s = typeName.trim();
+    const rawS = typeName.trim();
+    const s = parseAtomicType(rawS) ?? rawS;
     if (isCPointerType(s)) {
       const p = this.emitCPtr(valExpr);
       this.h.emit(`store ptr ${p}, ptr ${dstPtr}, align ${align}`);
@@ -889,7 +1163,7 @@ export class LlvmSysEmitter {
       return r;
     }
     if (e.kind === "prop") {
-      const cs = this.getCStructExprType(e.object);
+      const cs = this.getCStructDerefType(e.object);
       if (cs) {
         const { ptr, field } = this.emitCStructFieldPtr(e.object, e.prop);
         if (isCScalarType(field.typeName) && field.typeName !== "f32" && field.typeName !== "f64" && field.typeName !== "float") {
@@ -898,7 +1172,7 @@ export class LlvmSysEmitter {
       }
     }
     if (e.kind === "index" && e.index.kind !== "range" && e.object.kind === "prop") {
-      const cs = this.getCStructExprType(e.object.object);
+      const cs = this.getCStructDerefType(e.object.object);
       if (cs) {
         const { ptr, field } = this.emitCStructFieldPtr(e.object.object, e.object.prop);
         const arr = parseCFixedArrayType(field.typeName);
@@ -952,12 +1226,79 @@ export class LlvmSysEmitter {
         this.h.emit(`${e64} = sext i32 ${e32} to i64`);
         return e64;
       }
+      if (op === "sys.thread.id") {
+        const r = this.h.fresh("tid");
+        this.h.emit(`${r} = call i64 @verin_sys_thread_id()`);
+        return r;
+      }
+      if ((op === "sys.mem.sizeof" || op === "sys.mem.alignof") && e.args[0]?.kind === "ident") {
+        const info = getCTypeInfo(e.args[0]!.name, this.ctx.cStructs, this.ctx.cLayouts);
+        return String(op === "sys.mem.sizeof" ? info.size : info.align);
+      }
       if (op === "sys.ffi.cstr.with") {
         const res = this.emitWithCStr(e, "i64");
         return res;
       }
       if (e.callee.kind === "prop") {
         const p = e.callee.prop;
+        if (p === "join" && this.getPtrPointee(e.callee.object) === "Thread") {
+          const t = this.emitCPtr(e.callee.object);
+          const r = this.h.fresh("tjoin");
+          this.h.emit(`${r} = call i64 @verin_sys_thread_join(ptr ${t})`);
+          return r;
+        }
+        if (p === "detach" && this.getPtrPointee(e.callee.object) === "Thread") {
+          const t = this.emitCPtr(e.callee.object);
+          const r32 = this.h.fresh("tdet");
+          const r64 = this.h.fresh("tdet64");
+          this.h.emit(`${r32} = call i32 @verin_sys_thread_detach(ptr ${t})`);
+          this.h.emit(`${r64} = sext i32 ${r32} to i64`);
+          return r64;
+        }
+        if (p === "pin" && this.getPtrPointee(e.callee.object) === "Thread") {
+          const t = this.emitCPtr(e.callee.object);
+          const coreArg = e.namedArgs.find((na) => na.name === "core")?.value ?? e.args[0];
+          const c64 = coreArg ? this.emitSysI64(coreArg) : "0";
+          const c32 = this.h.fresh("tpc");
+          const r32 = this.h.fresh("tpin");
+          const r64 = this.h.fresh("tpin64");
+          this.h.emit(`${c32} = trunc i64 ${c64} to i32`);
+          this.h.emit(`${r32} = call i32 @verin_sys_thread_pin(ptr ${t}, i32 ${c32})`);
+          this.h.emit(`${r64} = sext i32 ${r32} to i64`);
+          return r64;
+        }
+        // `Atomic[T].load(order:)` / `.swap(v, order:)`
+        if (p === "load") {
+          const at = this.emitAtomicTarget(e.callee.object);
+          if (at && !at.isBool) {
+            const rawOrd = this.parseAtomicOrder(e.namedArgs.find((na) => na.name === "order")?.value);
+            const ord = rawOrd === "release" ? "monotonic" : rawOrd === "acq_rel" ? "acquire" : rawOrd;
+            const lv = this.h.fresh("atld");
+            this.h.emit(`${lv} = load atomic ${at.llTy}, ptr ${at.ptr} ${ord}, align ${at.align}`);
+            return this.emitAtomicExtendToI64(lv, at);
+          }
+        }
+        if (p === "swap") {
+          const at = this.emitAtomicTarget(e.callee.object);
+          if (at && !at.isBool) {
+            const ord = this.parseAtomicOrder(e.namedArgs.find((na) => na.name === "order")?.value);
+            const v = this.emitAtomicValArg(e.args[0]!, at);
+            const rv = this.h.fresh("atsw");
+            this.h.emit(`${rv} = atomicrmw xchg ptr ${at.ptr}, ${at.llTy} ${v} ${ord}, align ${at.align}`);
+            return this.emitAtomicExtendToI64(rv, at);
+          }
+        }
+        // `Atomic[T].fetch.{add,sub,and,or,xor}(v, order:)`
+        if (e.callee.object.kind === "prop" && e.callee.object.prop === "fetch" && ["add", "sub", "and", "or", "xor"].includes(p)) {
+          const at = this.emitAtomicTarget(e.callee.object.object);
+          if (at) {
+            const ord = this.parseAtomicOrder(e.namedArgs.find((na) => na.name === "order")?.value);
+            const v = this.emitAtomicValArg(e.args[0]!, at);
+            const rv = this.h.fresh("atfa");
+            this.h.emit(`${rv} = atomicrmw ${p} ptr ${at.ptr}, ${at.llTy} ${v} ${ord}, align ${at.align}`);
+            return this.emitAtomicExtendToI64(rv, at);
+          }
+        }
         if (p === "addr" && this.isPtrExpr(e.callee.object)) {
           const ptr = this.emitCPtr(e.callee.object);
           const r = this.h.fresh("paddr");
@@ -1095,7 +1436,7 @@ export class LlvmSysEmitter {
   tryEmitNum(e: Expr): string | null {
     if (!this.ctx.enabled) return null;
     if (e.kind === "prop") {
-      const cs = this.getCStructExprType(e.object);
+      const cs = this.getCStructDerefType(e.object);
       if (cs) {
         const { ptr, field } = this.emitCStructFieldPtr(e.object, e.prop);
         if (field.typeName === "f32") {
@@ -1184,7 +1525,7 @@ export class LlvmSysEmitter {
       }
     }
     if (e.kind === "prop") {
-      const cs = this.getCStructExprType(e.object);
+      const cs = this.getCStructDerefType(e.object);
       if (cs) {
         const { ptr, field } = this.emitCStructFieldPtr(e.object, e.prop);
         if (field.typeName === "bool") {
@@ -1194,6 +1535,71 @@ export class LlvmSysEmitter {
           this.h.emit(`${b1} = icmp ne i8 ${b8}, 0`);
           return b1;
         }
+      }
+    }
+    if (e.kind === "call" && e.callee.kind === "prop") {
+      const p = e.callee.prop;
+      // `m.try.lock()` -> bool
+      if (p === "lock" && e.callee.object.kind === "prop" && e.callee.object.prop === "try" && this.getPtrPointee(e.callee.object.object) === "Mutex") {
+        const mx = this.emitCPtr(e.callee.object.object);
+        const r32 = this.h.fresh("mtl");
+        const b1 = this.h.fresh("mtlb");
+        this.h.emit(`${r32} = call i32 @verin_sys_mutex_try_lock(ptr ${mx})`);
+        this.h.emit(`${b1} = icmp ne i32 ${r32}, 0`);
+        return b1;
+      }
+      // `cv.wait(m, timeout: 100ms)` -> bool
+      if (p === "wait" && this.getPtrPointee(e.callee.object) === "Cond") {
+        const cv = this.emitCPtr(e.callee.object);
+        const mx = this.emitCPtr(e.args[0]!);
+        const toArg = e.namedArgs.find((na) => na.name === "timeout")?.value ?? e.args[1];
+        const toMs = toArg ? this.emitSysI64(toArg) : "-1";
+        const r32 = this.h.fresh("cvw");
+        const b1 = this.h.fresh("cvwb");
+        this.h.emit(`${r32} = call i32 @verin_sys_cond_wait(ptr ${cv}, ptr ${mx}, i64 ${toMs})`);
+        this.h.emit(`${b1} = icmp ne i32 ${r32}, 0`);
+        return b1;
+      }
+      // `Atomic[bool].load(order:)` / `.swap(v, order:)`
+      if (p === "load" || p === "swap") {
+        const at = this.emitAtomicTarget(e.callee.object);
+        if (at && at.isBool) {
+          const rawOrd = this.parseAtomicOrder(e.namedArgs.find((na) => na.name === "order")?.value);
+          let b8: string;
+          if (p === "load") {
+            const ord = rawOrd === "release" ? "monotonic" : rawOrd === "acq_rel" ? "acquire" : rawOrd;
+            b8 = this.h.fresh("abld");
+            this.h.emit(`${b8} = load atomic i8, ptr ${at.ptr} ${ord}, align 1`);
+          } else {
+            const v = this.emitAtomicValArg(e.args[0]!, at);
+            b8 = this.h.fresh("absw");
+            this.h.emit(`${b8} = atomicrmw xchg ptr ${at.ptr}, i8 ${v} ${rawOrd}, align 1`);
+          }
+          const b1 = this.h.fresh("abb");
+          this.h.emit(`${b1} = icmp ne i8 ${b8}, 0`);
+          return b1;
+        }
+      }
+      // `Atomic[T].cas(expected, desired, order:)` and `Atomic[T].cas.weak(expected, desired, order:)`
+      const isCasStrong = p === "cas" && this.getAtomicElemType(e.callee.object) !== null;
+      const isCasWeak =
+        p === "weak" &&
+        e.callee.object.kind === "prop" &&
+        e.callee.object.prop === "cas" &&
+        this.getAtomicElemType(e.callee.object.object) !== null;
+      if (isCasStrong || isCasWeak) {
+        const at = this.emitAtomicTarget(isCasWeak ? (e.callee.object as Extract<Expr, { kind: "prop" }>).object : e.callee.object)!;
+        const succOrd = this.parseAtomicOrder(e.namedArgs.find((na) => na.name === "order")?.value);
+        const failOrd = succOrd === "seq_cst" ? "seq_cst" : succOrd === "acq_rel" || succOrd === "acquire" ? "acquire" : "monotonic";
+        const expV = this.emitAtomicValArg(e.args[0]!, at);
+        const desV = this.emitAtomicValArg(e.args[1]!, at);
+        const pair = this.h.fresh("cas");
+        const ok = this.h.fresh("casok");
+        this.h.emit(
+          `${pair} = cmpxchg ${isCasWeak ? "weak " : ""}ptr ${at.ptr}, ${at.llTy} ${expV}, ${at.llTy} ${desV} ${succOrd} ${failOrd}, align ${at.align}`,
+        );
+        this.h.emit(`${ok} = extractvalue { ${at.llTy}, i1 } ${pair}, 1`);
+        return ok;
       }
     }
     if (e.kind === "call" && e.callee.kind === "prop" && e.callee.prop === "null" && e.callee.object.kind === "prop" && e.callee.object.prop === "is" && this.isPtrExpr(e.callee.object.object)) {
@@ -1294,6 +1700,90 @@ export class LlvmSysEmitter {
         const n = this.emitSysI64(e.args[1]!);
         this.h.emit(`call void @llvm.memset.p0.i64(ptr ${dst}, i8 0, i64 ${n}, i1 false)`);
         return VERIN_SYS_NULL_VAL;
+      }
+      if (op === "sys.thread.sleep") {
+        const ms = this.emitSysI64(e.args[0]!);
+        this.h.emit(`call void @verin_sys_thread_sleep_ms(i64 ${ms})`);
+        return VERIN_SYS_NULL_VAL;
+      }
+      if (op === "sys.thread.yield") {
+        this.h.emit(`call void @verin_sys_thread_yield()`);
+        return VERIN_SYS_NULL_VAL;
+      }
+      if (op === "sys.thread.fence") {
+        const rawOrd = this.parseAtomicOrder(e.namedArgs.find((na) => na.name === "order")?.value ?? e.args[0]);
+        const ord = rawOrd === "monotonic" ? "acquire" : rawOrd;
+        this.h.emit(`fence ${ord}`);
+        return VERIN_SYS_NULL_VAL;
+      }
+      if (op === "sys.thread.name") {
+        const { ptr, heapSlot } = this.emitThreadNameArg(e.args[0]!);
+        this.h.emit(`call i32 @verin_sys_thread_set_name(ptr null, ptr ${ptr})`);
+        this.emitFreeThreadNameHeap(heapSlot);
+        return VERIN_SYS_NULL_VAL;
+      }
+      // `t.name("vcpu-0")`
+      if (e.callee.kind === "prop" && e.callee.prop === "name" && this.getPtrPointee(e.callee.object) === "Thread") {
+        const t = this.emitCPtr(e.callee.object);
+        const { ptr, heapSlot } = this.emitThreadNameArg(e.args[0]!);
+        this.h.emit(`call i32 @verin_sys_thread_set_name(ptr ${t}, ptr ${ptr})`);
+        this.emitFreeThreadNameHeap(heapSlot);
+        return VERIN_SYS_NULL_VAL;
+      }
+      // `Mutex` methods: `m.lock()`, `m.unlock()`, `m.free()`, `m.with(() => body)`
+      if (e.callee.kind === "prop" && this.getPtrPointee(e.callee.object) === "Mutex") {
+        const p = e.callee.prop;
+        if (p === "lock") {
+          const mx = this.emitCPtr(e.callee.object);
+          this.h.emit(`call void @verin_sys_mutex_lock(ptr ${mx})`);
+          return VERIN_SYS_NULL_VAL;
+        }
+        if (p === "unlock") {
+          const mx = this.emitCPtr(e.callee.object);
+          this.h.emit(`call void @verin_sys_mutex_unlock(ptr ${mx})`);
+          return VERIN_SYS_NULL_VAL;
+        }
+        if (p === "free") {
+          const mx = this.emitCPtr(e.callee.object);
+          this.h.emit(`call void @verin_sys_mutex_free(ptr ${mx})`);
+          return VERIN_SYS_NULL_VAL;
+        }
+        if (p === "with" && e.args[0]?.kind === "lambda") {
+          const mx = this.emitCPtr(e.callee.object);
+          this.h.emit(`call void @verin_sys_mutex_lock(ptr ${mx})`);
+          const bodyVal = this.h.emitExpr(e.args[0]!.body);
+          this.h.emit(`call void @verin_sys_mutex_unlock(ptr ${mx})`);
+          return bodyVal;
+        }
+      }
+      // `Cond` methods: `cv.free()`, `cv.notify.one()`, `cv.notify.all()`
+      if (e.callee.kind === "prop" && e.callee.prop === "free" && this.getPtrPointee(e.callee.object) === "Cond") {
+        const cv = this.emitCPtr(e.callee.object);
+        this.h.emit(`call void @verin_sys_cond_free(ptr ${cv})`);
+        return VERIN_SYS_NULL_VAL;
+      }
+      if (
+        e.callee.kind === "prop" &&
+        (e.callee.prop === "one" || e.callee.prop === "all") &&
+        e.callee.object.kind === "prop" &&
+        e.callee.object.prop === "notify" &&
+        this.getPtrPointee(e.callee.object.object) === "Cond"
+      ) {
+        const cv = this.emitCPtr(e.callee.object.object);
+        const fnSym = e.callee.prop === "one" ? "@verin_sys_cond_notify_one" : "@verin_sys_cond_notify_all";
+        this.h.emit(`call void ${fnSym}(ptr ${cv})`);
+        return VERIN_SYS_NULL_VAL;
+      }
+      // `Atomic[T].store(v, order:)`
+      if (e.callee.kind === "prop" && e.callee.prop === "store") {
+        const at = this.emitAtomicTarget(e.callee.object);
+        if (at) {
+          const rawOrd = this.parseAtomicOrder(e.namedArgs.find((na) => na.name === "order")?.value);
+          const ord = rawOrd === "acquire" ? "monotonic" : rawOrd === "acq_rel" ? "release" : rawOrd;
+          const v = this.emitAtomicValArg(e.args[0]!, at);
+          this.h.emit(`store atomic ${at.llTy} ${v}, ptr ${at.ptr} ${ord}, align ${at.align}`);
+          return VERIN_SYS_NULL_VAL;
+        }
       }
       // `v.write.<type>(off, val)`
       if (e.callee.kind === "prop" && e.callee.object.kind === "prop" && e.callee.object.prop === "write" && this.isMemViewExpr(e.callee.object.object)) {
@@ -1738,11 +2228,43 @@ export class LlvmSysEmitter {
       return true;
     }
 
-    // 3. Ptr[T] / PtrMut[T] / FnPtr[...] assignment
+    // 2b. Standalone `Atomic[T]` local (`a: Atomic[u64] = 0` or `a = sys.thread.atomic.u64(0)`)
+    const atomicTn = tn ? parseAtomicType(tn) : null;
+    const atomicCallElem =
+      stmt.value.kind === "call"
+        ? (() => {
+            const dp = dottedPath(stmt.value.callee);
+            if (dp && dp.length === 4 && dp[0] === "sys" && dp[1] === "thread" && dp[2] === "atomic") {
+              return parseAtomicType(`Atomic[${dp[3]!}]`);
+            }
+            return null;
+          })()
+        : null;
+    const effAtomic = atomicTn ?? atomicCallElem;
+    if (stmt.op === "=" && effAtomic) {
+      const info = getCTypeInfo(effAtomic, this.ctx.cStructs, this.ctx.cLayouts);
+      let entry = this.atomicSlots.get(stmt.name);
+      if (!entry) {
+        const ptr = this.h.allocaSlot(info.llvmType, `at_${stmt.name}_`, info.align);
+        entry = { ptr, elemType: effAtomic };
+        this.atomicSlots.set(stmt.name, entry);
+      }
+      const initExpr = atomicCallElem && stmt.value.kind === "call" ? stmt.value.args[0] : stmt.value;
+      if (initExpr) {
+        this.storeCValueToPtr(entry.ptr, effAtomic, info.align, initExpr);
+      } else {
+        this.h.emit(`store ${info.llvmType} 0, ptr ${entry.ptr}, align ${info.align}`);
+      }
+      return true;
+    }
+
+    // 3. Ptr[T] / PtrMut[T] / FnPtr[...] / Thread / Mutex / Cond assignment
     if (stmt.op === "=" && ((tn && isCPointerType(tn)) || this.isPtrExpr(stmt.value) || this.ptrSlots.has(stmt.name))) {
       const p = this.emitCPtr(stmt.value);
       let entry = this.ptrSlots.get(stmt.name);
-      const pointee = (tn ? unwrapCPointerPointee(tn) ?? undefined : undefined) ?? this.getPtrPointee(stmt.value);
+      const pointee =
+        (tn ? (isSysThreadHandleType(tn) ? tn : unwrapCPointerPointee(tn) ?? undefined) : undefined) ??
+        this.getPtrPointee(stmt.value);
       if (!entry) {
         entry = { ptr: this.h.allocaSlot("ptr", `cp_${stmt.name}_`, 8), pointee };
         this.ptrSlots.set(stmt.name, entry);
@@ -1783,12 +2305,12 @@ export class LlvmSysEmitter {
 
   tryEmitIndexAssign(stmt: Extract<Stmt, { kind: "index_assign" }>): boolean {
     if (!this.ctx.enabled) return false;
-    // `s.field = val` on `struct(c)` (represented as index_assign with string literal index)
+    // `s.field = val` on `struct(c)` or `PtrMut[struct(c)]` (represented as index_assign with string literal index)
     if (
       stmt.index.kind === "string" &&
       stmt.index.parts.length === 1 &&
       stmt.index.parts[0]!.kind === "text" &&
-      this.getCStructExprType(stmt.target) !== null
+      this.getCStructDerefType(stmt.target) !== null
     ) {
       const fieldName = stmt.index.parts[0]!.value;
       const { ptr, field } = this.emitCStructFieldPtr(stmt.target, fieldName);
@@ -1810,8 +2332,8 @@ export class LlvmSysEmitter {
       }
       return true;
     }
-    // `s.arr[i] = val` on fixed array field of `struct(c)`
-    if (stmt.target.kind === "prop" && this.getCStructExprType(stmt.target.object) !== null) {
+    // `s.arr[i] = val` on fixed array field of `struct(c)` or `PtrMut[struct(c)]`
+    if (stmt.target.kind === "prop" && this.getCStructDerefType(stmt.target.object) !== null) {
       const { ptr, field } = this.emitCStructFieldPtr(stmt.target.object, stmt.target.prop);
       const arr = parseCFixedArrayType(field.typeName);
       if (arr) {
@@ -1953,7 +2475,8 @@ export class LlvmSysEmitter {
       } else if (isCPointerType(tn)) {
         const slot = this.h.allocaSlot("ptr", `cp_${p.name}_`, 8);
         this.h.emit(`store ptr %carg_${i}, ptr ${slot}, align 8`);
-        this.ptrSlots.set(p.name, { ptr: slot, pointee: unwrapCPointerPointee(tn) ?? undefined });
+        const pt = isSysThreadHandleType(tn) ? tn : unwrapCPointerPointee(tn) ?? undefined;
+        this.ptrSlots.set(p.name, { ptr: slot, pointee: pt });
       } else if (tn === "f32" || tn === "f64" || tn === "float") {
         const slot = this.h.allocaSlot("double", `cf_${p.name}_`, 8);
         if (tn === "f32") {

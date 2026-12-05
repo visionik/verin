@@ -1031,12 +1031,14 @@ class LlvmFnBuilder {
       enabled: false,
       hasSysFfi: false,
       hasSysMem: false,
+      hasSysThread: false,
       arch: "x86_64",
       cStructs: new Map(),
       cLayouts: new Map(),
       externFns: new Map(),
       exportCFns: new Map(),
       needsMemcpy: false,
+      threadTrampolines: new Map(),
     };
     this.sysEmitter = new LlvmSysEmitter(sysCtx, {
       emit: (line) => self.emit(line),
@@ -3495,7 +3497,7 @@ class LlvmFnBuilder {
   }
 
   emitFuel(cost: number, isLoop = false): void {
-    if (this.ir.fuelMetering === "off" || this.suppressFuelDepth > 0) return;
+    if (this.ir.fuelMetering === "off" || this.suppressFuelDepth > 0 || this.sysEmitter.exportCReturn) return;
     if (this.ir.fuelMetering === "loops" && !isLoop) return;
     const fptr = this.fresh("fuel_p");
     const cur = this.fresh("fuel_cur");
@@ -3522,7 +3524,7 @@ class LlvmFnBuilder {
 
   /** Opt #3: Hoisted loop fuel charge for statically bounded loops in fast mode (enables LLVM vectorization & unrolling!). */
   emitFuelDyn(countI32: string, alreadyNonNeg = false): void {
-    if (this.ir.fuelMetering === "off") return;
+    if (this.ir.fuelMetering === "off" || this.sysEmitter.exportCReturn) return;
     let cost = countI32;
     if (!alreadyNonNeg || !isOptBetEnabled("str_len_nonneg_range", true)) {
       const pos = this.fresh("fc_pos");
@@ -17865,6 +17867,7 @@ entry:
       : []),
     ``,
     ...fnsOut,
+    ...(sysCtx.threadTrampolines.size > 0 ? ["", ...Array.from(sysCtx.threadTrampolines.values())] : []),
     ...(autoStructs.parThunks.fns.length > 0 ? ["", ...autoStructs.parThunks.fns] : []),
     ...(autoStructs.inlineHelpers.size > 0 ? ["", ...Array.from(autoStructs.inlineHelpers.values())] : []),
     ``,

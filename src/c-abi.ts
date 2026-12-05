@@ -73,6 +73,23 @@ export function isCScalarType(t: string): boolean {
   return Object.hasOwn(C_SCALAR_MAP, t.trim());
 }
 
+export function isSysThreadHandleType(t: string): boolean {
+  const s = t.trim();
+  return s === "Thread" || s === "Mutex" || s === "Cond" || s === "Condvar";
+}
+
+const ATOMIC_SCALAR_TYPES = new Set([
+  "bool", "i8", "u8", "i16", "u16", "i32", "u32", "i64", "u64", "isize", "usize",
+]);
+
+/** Extracts `T` from `Atomic[T]` when `T` is a valid lock-free integer/bool scalar. */
+export function parseAtomicType(t: string): string | null {
+  const s = t.trim();
+  if (!s.startsWith("Atomic[") || !s.endsWith("]")) return null;
+  const inner = s.slice(7, -1).trim();
+  return ATOMIC_SCALAR_TYPES.has(inner) ? inner : null;
+}
+
 export function isCPointerType(t: string): boolean {
   const s = t.trim();
   return (
@@ -81,7 +98,8 @@ export function isCPointerType(t: string): boolean {
     (s.startsWith("FnPtr[") && s.endsWith("]")) ||
     s === "Ptr" ||
     s === "PtrMut" ||
-    s === "FnPtr"
+    s === "FnPtr" ||
+    isSysThreadHandleType(s)
   );
 }
 
@@ -110,6 +128,7 @@ export function parseCFixedArrayType(t: string): { elemType: string; count: numb
 export function isCAbiType(typeName: string, cStructs: Map<string, StructDecl>): boolean {
   const s = typeName.trim();
   if (isCScalarType(s) || isCPointerType(s)) return true;
+  if (parseAtomicType(s) !== null) return true;
   if (cStructs.has(s)) return true;
   const arr = parseCFixedArrayType(s);
   if (arr) return isCAbiType(arr.elemType, cStructs);
@@ -130,6 +149,8 @@ export function getCTypeInfo(
 ): CTypeInfo {
   const s = typeName.trim();
   if (Object.hasOwn(C_SCALAR_MAP, s)) return C_SCALAR_MAP[s]!;
+  const atomicInner = parseAtomicType(s);
+  if (atomicInner !== null) return C_SCALAR_MAP[atomicInner]!;
   if (isCPointerType(s)) return { size: 8, align: 8, llvmType: "ptr" };
   const arr = parseCFixedArrayType(s);
   if (arr) {

@@ -8,7 +8,12 @@
  *   - Provides minimal C11 support helpers for C string conversion, errno,
  *     aligned allocation, and POSIX mmap/munmap.
  */
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE 1
+#endif
+#if !defined(_POSIX_C_SOURCE)
 #define _POSIX_C_SOURCE 200809L
+#endif
 #if defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)
 #define _DARWIN_C_SOURCE 1
 #endif
@@ -22,6 +27,14 @@
 #include <string.h>
 #if !defined(_WIN32)
 #include <sys/mman.h>
+#endif
+#if !defined(VERIN_SYS_THREAD)
+#define VERIN_SYS_THREAD 1
+#endif
+#if VERIN_SYS_THREAD && !defined(_WIN32)
+#include <pthread.h>
+#include <sched.h>
+#include <time.h>
 #endif
 
 static VerinVal sys_str_copy(VerinRtHeader* h, const char* s, size_t len) {
@@ -182,3 +195,167 @@ VERIN_API int32_t verin_sys_mem_unmap(void* ptr, int64_t size) {
   return 0;
 #endif
 }
+
+#if VERIN_SYS_THREAD
+/* ===================== Phase 2: `sys.thread` Primitives ===================== */
+#if !defined(_WIN32)
+typedef struct VerinSysThread {
+  pthread_t pt;
+} VerinSysThread;
+
+VERIN_API void* verin_sys_thread_spawn(void* (*entry)(void*), void* arg) {
+  if (!entry) return NULL;
+  VerinSysThread* t = (VerinSysThread*)malloc(sizeof(VerinSysThread));
+  if (!t) return NULL;
+  if (pthread_create(&t->pt, NULL, entry, arg) != 0) {
+    free(t);
+    return NULL;
+  }
+  return t;
+}
+
+VERIN_API int64_t verin_sys_thread_join(void* handle) {
+  if (!handle) return 0;
+  VerinSysThread* t = (VerinSysThread*)handle;
+  void* ret = NULL;
+  pthread_join(t->pt, &ret);
+  free(t);
+  return (int64_t)(intptr_t)ret;
+}
+
+VERIN_API int32_t verin_sys_thread_detach(void* handle) {
+  if (!handle) return -1;
+  VerinSysThread* t = (VerinSysThread*)handle;
+  int rc = pthread_detach(t->pt);
+  free(t);
+  return (int32_t)rc;
+}
+
+VERIN_API int32_t verin_sys_thread_pin(void* handle, int32_t core) {
+#if defined(__linux__)
+  if (!handle || core < 0 || core >= CPU_SETSIZE) return -1;
+  VerinSysThread* t = (VerinSysThread*)handle;
+  cpu_set_t set;
+  CPU_ZERO(&set);
+  CPU_SET(core, &set);
+  return (int32_t)pthread_setaffinity_np(t->pt, sizeof(set), &set);
+#else
+  (void)handle;
+  (void)core;
+  return 0;
+#endif
+}
+
+VERIN_API int32_t verin_sys_thread_set_name(void* handle, const char* name) {
+  if (!name) return -1;
+#if defined(__linux__)
+  char buf[16];
+  size_t n = strlen(name);
+  if (n > 15u) n = 15u;
+  memcpy(buf, name, n);
+  buf[n] = '\0';
+  pthread_t pt = handle ? ((VerinSysThread*)handle)->pt : pthread_self();
+  return (int32_t)pthread_setname_np(pt, buf);
+#elif defined(__APPLE__)
+  if (!handle || pthread_equal(((VerinSysThread*)handle)->pt, pthread_self())) {
+    return (int32_t)pthread_setname_np(name);
+  }
+  return 0;
+#else
+  (void)handle;
+  return 0;
+#endif
+}
+
+VERIN_API uint64_t verin_sys_thread_id(void) {
+#if defined(__APPLE__)
+  uint64_t tid = 0;
+  pthread_threadid_np(NULL, &tid);
+  return tid;
+#else
+  return (uint64_t)(uintptr_t)pthread_self();
+#endif
+}
+
+VERIN_API void verin_sys_thread_sleep_ms(int64_t ms) {
+  if (ms <= 0) return;
+  struct timespec ts;
+  ts.tv_sec = (time_t)(ms / 1000);
+  ts.tv_nsec = (long)((ms % 1000) * 1000000LL);
+  nanosleep(&ts, NULL);
+}
+
+VERIN_API void verin_sys_thread_yield(void) {
+  sched_yield();
+}
+
+VERIN_API void* verin_sys_mutex_new(void) {
+  pthread_mutex_t* m = (pthread_mutex_t*)malloc(sizeof(pthread_mutex_t));
+  if (!m) return NULL;
+  if (pthread_mutex_init(m, NULL) != 0) {
+    free(m);
+    return NULL;
+  }
+  return m;
+}
+
+VERIN_API void verin_sys_mutex_free(void* m) {
+  if (!m) return;
+  pthread_mutex_destroy((pthread_mutex_t*)m);
+  free(m);
+}
+
+VERIN_API void verin_sys_mutex_lock(void* m) {
+  if (m) pthread_mutex_lock((pthread_mutex_t*)m);
+}
+
+VERIN_API void verin_sys_mutex_unlock(void* m) {
+  if (m) pthread_mutex_unlock((pthread_mutex_t*)m);
+}
+
+VERIN_API int32_t verin_sys_mutex_try_lock(void* m) {
+  if (!m) return 0;
+  return pthread_mutex_trylock((pthread_mutex_t*)m) == 0 ? 1 : 0;
+}
+
+VERIN_API void* verin_sys_cond_new(void) {
+  pthread_cond_t* c = (pthread_cond_t*)malloc(sizeof(pthread_cond_t));
+  if (!c) return NULL;
+  if (pthread_cond_init(c, NULL) != 0) {
+    free(c);
+    return NULL;
+  }
+  return c;
+}
+
+VERIN_API void verin_sys_cond_free(void* c) {
+  if (!c) return;
+  pthread_cond_destroy((pthread_cond_t*)c);
+  free(c);
+}
+
+VERIN_API int32_t verin_sys_cond_wait(void* c, void* m, int64_t timeout_ms) {
+  if (!c || !m) return 0;
+  if (timeout_ms < 0) {
+    return pthread_cond_wait((pthread_cond_t*)c, (pthread_mutex_t*)m) == 0 ? 1 : 0;
+  }
+  struct timespec ts;
+  clock_gettime(CLOCK_REALTIME, &ts);
+  ts.tv_sec += (time_t)(timeout_ms / 1000);
+  ts.tv_nsec += (long)((timeout_ms % 1000) * 1000000LL);
+  if (ts.tv_nsec >= 1000000000L) {
+    ts.tv_sec += 1;
+    ts.tv_nsec -= 1000000000L;
+  }
+  return pthread_cond_timedwait((pthread_cond_t*)c, (pthread_mutex_t*)m, &ts) == 0 ? 1 : 0;
+}
+
+VERIN_API void verin_sys_cond_notify_one(void* c) {
+  if (c) pthread_cond_signal((pthread_cond_t*)c);
+}
+
+VERIN_API void verin_sys_cond_notify_all(void* c) {
+  if (c) pthread_cond_broadcast((pthread_cond_t*)c);
+}
+#endif
+#endif

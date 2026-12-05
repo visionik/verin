@@ -1573,9 +1573,11 @@ function collectExternLinkFlags(programs: Array<{ externFns?: Array<{ link?: { k
     if (needsPool) {
       posixSources.push(join(RUNTIME_DIR, "verin_pool.c"));
     }
+    const hasSysThread = declaredSys.includes("sys.thread");
     const needsSysRt =
-      kind !== "object" && (declaredSys.includes("sys.ffi") || declaredSys.includes("sys.mem"));
+      kind !== "object" && (declaredSys.includes("sys.ffi") || declaredSys.includes("sys.mem") || hasSysThread);
     if (needsSysRt) {
+      posixFlags.push(`-DVERIN_SYS_THREAD=${hasSysThread ? 1 : 0}`);
       posixSources.push(join(RUNTIME_DIR, "verin_sys.c"));
     }
     const sysLinkFlags = collectExternLinkFlags([checked.program]);
@@ -1589,7 +1591,7 @@ function collectExternLinkFlags(programs: Array<{ externFns?: Array<{ link?: { k
       posixSources.push(gpuRegPath, join(RUNTIME_DIR, "verin_gpu_webgpu.c"));
     }
     const poolLinkFlags = [
-      ...(needsPool ? ["-lpthread"] : []),
+      ...(needsPool || (hasSysThread && process.platform !== "win32") ? ["-lpthread"] : []),
       ...(needsNativeWebGpu && process.platform === "linux" ? ["-ldl"] : []),
       ...sysLinkFlags,
     ];
@@ -2038,7 +2040,9 @@ export function buildNativeBundle(
       posixFlags.push(`-DVERIN_POSIX_CAP_MASK=${mask}u`);
       posixSources.push(join(RUNTIME_DIR, "verin_posix.c"));
     }
-    if (declaredSys.includes("sys.ffi") || declaredSys.includes("sys.mem")) {
+    const hasSysThread = declaredSys.includes("sys.thread");
+    if (declaredSys.includes("sys.ffi") || declaredSys.includes("sys.mem") || hasSysThread) {
+      posixFlags.push(`-DVERIN_SYS_THREAD=${hasSysThread ? 1 : 0}`);
       posixSources.push(join(RUNTIME_DIR, "verin_sys.c"));
     }
 

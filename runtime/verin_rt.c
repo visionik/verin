@@ -7371,6 +7371,20 @@ static int verin_s2_method_call(VerinRtHeader* h, const char* fn, uint32_t fn_le
   return 0;
 }
 
+#if !defined(__wasm__) && (defined(__GNUC__) || defined(__clang__))
+__attribute__((weak)) VerinVal verin_posix_cap_call(
+  VerinRtHeader* h,
+  const char* ns,
+  uint32_t ns_len,
+  const char* fn,
+  uint32_t fn_len,
+  VerinVal args_list
+) {
+  (void)h; (void)ns; (void)ns_len; (void)fn; (void)fn_len; (void)args_list;
+  return VERIN_NULL;
+}
+#endif
+
 VerinVal verin_cap_call(VerinRtHeader* h, const char* ns, uint32_t ns_len, const char* fn, uint32_t fn_len, VerinVal args_list) {
   VerinList* args = verin_is_list_v(args_list) ? verin_as_list(args_list) : NULL;
   VerinVal s2_out = VERIN_NULL;
@@ -7438,27 +7452,15 @@ VerinVal verin_cap_call(VerinRtHeader* h, const char* ns, uint32_t ns_len, const
     }
   }
   // crypto.sha256, crypto.sha256.bytes, crypto.eq, crypto.hmacSha256 migrated to packages/std/crypto.verin; crypto.base64* migrated to packages/std/encoding.verin
-#if defined(__GNUC__) || defined(__clang__)
-extern VerinVal verin_posix_cap_call(
-  VerinRtHeader* h,
-  const char* ns,
-  uint32_t ns_len,
-  const char* fn,
-  uint32_t fn_len,
-  VerinVal args_list
-) __attribute__((weak));
-#endif
-
   if (ns_len == 4 && memcmp(ns, "json", 4) == 0) {
     if (fn_len == 6 && memcmp(fn, "encode", 6) == 0) return verin_json_encode(h, a0);
     if (fn_len == 6 && memcmp(fn, "decode", 6) == 0) return verin_json_decode(h, a0);
   }
-#if defined(__GNUC__) || defined(__clang__)
-  if (verin_posix_cap_call) {
-    return verin_posix_cap_call(h, ns, ns_len, fn, fn_len, args_list);
-  }
-#endif
+#if !defined(__wasm__) && (defined(__GNUC__) || defined(__clang__))
+  return verin_posix_cap_call(h, ns, ns_len, fn, fn_len, args_list);
+#else
   return VERIN_NULL;
+#endif
 }
 
 /* ===================== Opaque FFI Helpers (save / restore / clone / emits) ===================== */
@@ -7683,8 +7685,10 @@ VERIN_API int32_t verin_rt_emit_json(VerinRtHeader* h, uint8_t* out_buf, size_t 
 
 /* ===================== Cancellation, Deadlines (`within`) & Cap Attenuation ===================== */
 
-#if defined(__GNUC__) || defined(__clang__)
-extern int64_t verin_posix_monotonic_ns(void) __attribute__((weak));
+#if !defined(__wasm__) && (defined(__GNUC__) || defined(__clang__))
+__attribute__((weak)) int64_t verin_posix_monotonic_ns(void) {
+  return 0;
+}
 #endif
 
 VERIN_API void verin_rt_set_cancel(VerinRtHeader* h, VerinCancelToken* tok) {
@@ -7720,8 +7724,8 @@ VERIN_API int64_t verin_rt_within_push_ms(VerinRtHeader* h, double timeout_ms) {
   int64_t prev = ex->within_deadline_ns;
   if (timeout_ms > 0.0) {
     int64_t now_ns = 0;
-#if defined(__GNUC__) || defined(__clang__)
-    if (verin_posix_monotonic_ns) now_ns = verin_posix_monotonic_ns();
+#if !defined(__wasm__) && (defined(__GNUC__) || defined(__clang__))
+    now_ns = verin_posix_monotonic_ns();
 #endif
     if (now_ns > 0) {
       int64_t add_ns = (int64_t)(timeout_ms * 1000000.0);
