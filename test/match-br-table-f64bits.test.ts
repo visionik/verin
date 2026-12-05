@@ -154,10 +154,10 @@ test("2. Negative keys, holes, compact ranges, or-patterns, binding defaults, an
   const src = `
 pure fn classify(x: int): int {
   return match x {
-    -3 | -2 => 10
+    -3, -2 => 10
     0 => 20
     1..=5 => 30
-    7 | 9..=11 => 40
+    7, 9..=11 => 40
     other => other + 1000
   }
 }
@@ -165,8 +165,8 @@ pure fn classify(x: int): int {
 pure fn lexByte(b: int): int {
   return match b {
     48..=57 => 1
-    65..=90 | 97..=122 => 2
-    32 | 9 | 10 | 13 => 3
+    65..=90, 97..=122 => 2
+    32, 9, 10, 13 => 3
     _ => 0
   }
 }
@@ -214,8 +214,8 @@ pure fn hexDigit(c: str): int {
   return match c {
     "0" => 0
     "1" => 1
-    "a" | "A" => 10
-    "f" | "F" => 15
+    "a", "A" => 10
+    "f", "F" => 15
     _ => -1
   }
 }

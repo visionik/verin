@@ -69,7 +69,7 @@ function assertCompileFails(src: string, pattern: RegExp) {
 
 test("1. Generic struct RingBuf[T] + TP7 static embedding TimedBuf[T](RingBuf[T]) (3-engine parity)", () => {
   const src = `
-struct RingBuf[T] {
+object RingBuf[T] {
   data: T[]
   head: int = 0
   count: int = 0
@@ -91,7 +91,7 @@ struct RingBuf[T] {
   }
 }
 
-struct TimedBuf[T](RingBuf[T]) {
+object TimedBuf[T](RingBuf[T]) {
   lastTs: int = 0
 
   pure fn create(cap: int, ts: int): TimedBuf[T] {
@@ -128,7 +128,7 @@ return {
 
 test("2. Optional const size params: struct Matrix[T, rows: int, cols: int] with T[rows * cols] (3-engine parity)", () => {
   const src = `
-struct Matrix[T, rows: int, cols: int] {
+object Matrix[T, rows: int, cols: int] {
   cells: T[rows * cols]
 
   pure fn total(self): int {
@@ -214,7 +214,7 @@ test("5. Generic struct exported from TP7 unit + verin doc --interface (3-engine
 unit ds
 
 interface {
-  struct Box[T] {
+  object Box[T] {
     readonly val: T
     pure fn new(v: T): Box[T]
     pure fn get(self): T
@@ -227,7 +227,7 @@ impl {
 }
 `;
   const iface = generateInterfaceSummary(dsUnit, "ds.verin");
-  assert.ok(iface.includes("struct Box[T] {"));
+  assert.ok(iface.includes("object Box[T] {"));
   assert.ok(iface.includes("  pure fn new(v: T): Box[T]"));
 
   const mainSrc = `
@@ -246,7 +246,7 @@ test("6. Generic compile errors: arity mismatch, non-int const arg, and un-infer
   );
 
   assertCompileFails(
-    `struct Matrix[T, rows: int, cols: int] { cells: T[rows * cols] }\nm = Matrix[f32, str, 4] {}\nreturn 0`,
+    `object Matrix[T, rows: int, cols: int] { cells: T[rows * cols] }\nm = Matrix[f32, str, 4] {}\nreturn 0`,
     /Const generic parameter 'rows: int' of 'Matrix' requires a compile-time integer/,
   );
 

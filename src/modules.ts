@@ -203,7 +203,7 @@ export function resolveProgramImports(
     for (const fn of uProg.fns) {
       if (!seenFnNames.has(fn.name)) {
         seenFnNames.add(fn.name);
-        importedFns.push(fn);
+        importedFns.push(fn.isExported || fn.isUnitInterface ? { ...fn, isExported: false, isUnitInterface: false } : fn);
       }
     }
     for (const hf of uProg.hostFns ?? []) {
@@ -362,14 +362,15 @@ export function resolveProgramImports(
       }
     }
     for (const fn of modProg.fns) {
+      const impFn = fn.isExported || fn.isUnitInterface ? { ...fn, isExported: false, isUnitInterface: false } : fn;
       if (!seenFnNames.has(fn.name)) {
         seenFnNames.add(fn.name);
-        importedFns.push(fn);
+        importedFns.push(impFn);
       }
       const qualified = `${alias}__${mangleDotName(fn.name)}`;
       if (!seenFnNames.has(qualified)) {
         seenFnNames.add(qualified);
-        importedFns.push({ ...fn, name: qualified });
+        importedFns.push({ ...impFn, name: qualified });
       }
     }
     for (const hf of modProg.hostFns ?? []) {

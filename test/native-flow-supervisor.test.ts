@@ -196,10 +196,10 @@ describe("Phase 3: Native Actor-Thread Flow Supervisor", () => {
           final state done(res: any)
         }
         flow CapFlow {
-          n = Restricted() with {
+          n = Restricted() under caps(
             sh: sh.allow(["echo"]),
             fs: fs.readonly(["*"])
-          }
+          )
         }
       `;
       const checked = check(parse(src));

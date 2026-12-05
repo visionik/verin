@@ -436,7 +436,7 @@ fn make_and_update(): record {
   start = 4
   end = 10
   t1 = Token { kind, start, end }
-  t2 = t1 with { end: 12, line: 2 }
+  t2 = { ...t1, end: 12, line: 2 }
   desc = match t2 {
     Token { kind: TokenKind.Keyword, start: s, end: e } => "kw:" + str(s) + "-" + str(e),
     _ => "other"

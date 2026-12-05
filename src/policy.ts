@@ -40,12 +40,12 @@ const BUILTIN_KINDS = new Set<AtomicPolicyKind>([
 const ALLOWED_KEYS: Record<AtomicPolicyKind, Set<string> | null> = {
   budget: new Set(["fuel", "calls", "time", "cost"]),
   retry: new Set(["after", "backoff", "cap", "jitter", "max"]),
-  caps: new Set(["fs", "web", "sh", "sql", "kv", "git"]),
+  caps: new Set(["fs", "web", "sh", "net", "sql", "kv", "git"]),
   channel: new Set(["buffer", "cap", "overflow"]),
   flags: null, // arbitrary flag names
   seed: new Set(["_value", "seed"]),
-  grammar: new Set(["max_bytes"]),
-  frame: new Set(["max_bytes"]),
+  grammar: new Set(["maxBytes", "max_bytes"]),
+  frame: new Set(["maxBytes", "max_bytes"]),
   cwd: new Set(["_value", "path"]),
   concurrency: new Set(["limit"]),
 };

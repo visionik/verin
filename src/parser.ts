@@ -438,6 +438,7 @@ class Parser {
         pendingDoc = undefined;
         const ifaceBlock = this.parseUnitInterfaceBlock();
         prog.consts!.push(...ifaceBlock.consts);
+        if (ifaceBlock.vars?.length) prog.vars.push(...ifaceBlock.vars);
         prog.enums!.push(...ifaceBlock.enums);
         prog.bitsets!.push(...ifaceBlock.bitsets);
         prog.structs!.push(...ifaceBlock.structs);
@@ -544,6 +545,27 @@ class Parser {
         pendingDoc = undefined;
         this.advance();
         (prog.regionExit ??= []).push(...this.parseBlock());
+      } else if (
+        this.isKeyword("export") &&
+        (this.isKeyword("fn", 1) || (this.isKeyword("pure", 1) && this.isKeyword("fn", 2)))
+      ) {
+        const expSpan = this.advance().span;
+        let isPure = false;
+        if (this.isKeyword("pure")) {
+          this.advance();
+          isPure = true;
+        }
+        const d = this.parseFnDecl(!stopAtBrace);
+        d.isExported = true;
+        if (isPure) {
+          d.isPure = true;
+          d.explicitPure = true;
+        }
+        d.span = expSpan;
+        d.doc = pendingDoc;
+        pendingDoc = undefined;
+        if (!stopAtBrace && prog.unitName) (prog.unitDeclsOutsideInterface ??= []).push({ kind: "fn", name: d.name, span: d.span });
+        prog.fns.push(d);
       } else if (this.isKeyword("pure") && this.isKeyword("fn", 1)) {
         const pureSpan = this.advance().span;
         const d = this.parseFnDecl(!stopAtBrace);
@@ -935,7 +957,7 @@ class Parser {
     if (this.check("(")) {
       const pargs = this.parsePolicyArgs();
       for (const a of pargs) {
-        if (a.key === "max_bytes" && a.value.kind === "int") maxBytes = a.value.value;
+        if ((a.key === "maxBytes" || a.key === "max_bytes") && a.value.kind === "int") maxBytes = a.value.value;
       }
       policyRef = { name: "frame", args: pargs, span };
     } else if (this.isKeyword("under")) {
@@ -1123,7 +1145,7 @@ class Parser {
     if (this.check("(")) {
       const pargs = this.parsePolicyArgs();
       for (const a of pargs) {
-        if (a.key === "max_bytes" && a.value.kind === "int") {
+        if ((a.key === "maxBytes" || a.key === "max_bytes") && a.value.kind === "int") {
           maxBytes = a.value.value;
         }
       }
@@ -1138,7 +1160,7 @@ class Parser {
         const k = this.expect("ident").value;
         this.expect(":");
         const v = this.advance();
-        if (k === "max_bytes") {
+        if (k === "maxBytes" || k === "max_bytes") {
           maxBytes = v.kind === "size" ? parseSizeBytes(v.value) : Number(v.value);
         }
         if (this.check(",")) this.advance();
@@ -1377,16 +1399,31 @@ class Parser {
     let withCaps: Array<{ key: string; value: Expr }> | undefined;
     let withPolicy: PolicyRef | undefined;
     while (true) {
-      if (!withCaps && this.isKeyword("with") && this.peek(1).kind === "{") {
+      if (this.isKeyword("with") && this.peek(1).kind === "{") {
+        throw new ParseError(
+          "Use 'under caps(...)' or 'under <Policy>' instead of 'with { ... }' on flow nodes ('with' is reserved for 'with target { ... }' blocks)",
+          this.peek().span,
+        );
+      } else if (this.isKeyword("under")) {
         this.advance();
-        withCaps = this.parseRecordEntries().map(({ key, value }) => ({ key, value }));
-      } else if (!withPolicy && this.isKeyword("under")) {
-        this.advance();
-        withPolicy = this.parsePolicyRef();
+        const refs: PolicyRef[] = [this.parsePolicyRef()];
+        while (this.check(",")) {
+          this.advance();
+          this.skipNewlines();
+          refs.push(this.parsePolicyRef());
+        }
+        for (const ref of refs) {
+          if (ref.name === "caps") {
+            const entries = ref.args.map((a) => ({ key: a.key, value: a.value }));
+            withCaps = withCaps ? [...withCaps, ...entries] : entries;
+          } else {
+            withPolicy = ref;
+          }
+        }
       } else if (
         this.check("newline") &&
-        ((!withCaps && this.peek(1).kind === "ident" && this.peek(1).value === "with" && this.peek(2).kind === "{") ||
-          (!withPolicy && this.peek(1).kind === "ident" && this.peek(1).value === "under"))
+        ((this.peek(1).kind === "ident" && this.peek(1).value === "with" && this.peek(2).kind === "{") ||
+          (this.peek(1).kind === "ident" && this.peek(1).value === "under"))
       ) {
         this.advance();
       } else {
@@ -1588,6 +1625,23 @@ class Parser {
   }
 
   private parseTypeName(): string {
+    if (this.check("(")) {
+      this.advance();
+      const elemTypes: string[] = [];
+      this.skipNewlines();
+      while (!this.check(")") && !this.check("eof")) {
+        elemTypes.push(this.parseTypeName());
+        this.skipNewlines();
+        if (this.check(",")) {
+          this.advance();
+          this.skipNewlines();
+        } else {
+          break;
+        }
+      }
+      this.expect(")");
+      return elemTypes.length === 1 ? elemTypes[0]! : "list";
+    }
     let prefix = "";
     if (this.isKeyword("soa")) {
       this.advance();
@@ -1795,6 +1849,7 @@ class Parser {
     this.expect("{");
     const block: UnitImplBlock & { traits: TraitDecl[]; contracts: ContractDecl[] } = {
       consts: [],
+      vars: [],
       enums: [],
       bitsets: [],
       structs: [],
@@ -1871,17 +1926,29 @@ class Parser {
         d.doc = pendingDoc;
         pendingDoc = undefined;
         block.contracts.push(d);
+      } else if (this.isKeyword("transient") && this.isKeyword("var", 1)) {
+        const ds = this.parseVarDecls(false, true);
+        if (ds[0]) ds[0].doc = pendingDoc;
+        pendingDoc = undefined;
+        block.vars!.push(...ds);
+      } else if (this.isKeyword("var")) {
+        const ds = this.parseVarDecls(false, false);
+        if (ds[0]) ds[0].doc = pendingDoc;
+        pendingDoc = undefined;
+        block.vars!.push(...ds);
       } else if (this.isKeyword("pure") && this.isKeyword("fn", 1)) {
         const pureSpan = this.advance().span;
         const d = this.parseFnDecl(true, false, true);
         d.isPure = true;
         d.explicitPure = true;
+        d.isUnitInterface = true;
         d.span = pureSpan;
         d.doc = pendingDoc;
         pendingDoc = undefined;
         block.fns.push(d);
       } else if (this.isKeyword("fn")) {
         const d = this.parseFnDecl(true, false, true);
+        d.isUnitInterface = true;
         d.doc = pendingDoc;
         pendingDoc = undefined;
         block.fns.push(d);
@@ -1994,7 +2061,8 @@ class Parser {
   }
 
   private parseStructDecl(methodsMustBeBodyless = false): StructDecl {
-    const span = this.isKeyword("object") ? this.expectKeyword("object").span : this.expectKeyword("struct").span;
+    const isObject = this.isKeyword("object");
+    const span = isObject ? this.expectKeyword("object").span : this.expectKeyword("struct").span;
     const name = this.expect("ident").value;
     const typeParams = this.parseGenericParams();
     if (typeParams) this.parsedGenericTypeNames.add(name);
@@ -2078,6 +2146,7 @@ class Parser {
       this.expect("}");
       return {
         name,
+        ...(isObject ? { isObject: true } : {}),
         ...(typeParams ? { typeParams } : {}),
         ...(parent ? { parent } : {}),
         fields,
@@ -2126,6 +2195,41 @@ class Parser {
     if (this.peek(0).kind !== "ident") return false;
     const { nextOff } = this.scanOptionalTypeAhead(1);
     return this.peek(nextOff).kind === "=";
+  }
+
+  private isTupleDestructAhead(): boolean {
+    if (!this.check("(")) return false;
+    let off = 1;
+    let count = 0;
+    while (this.peek(off).kind === "newline") off++;
+    while (true) {
+      if (this.peek(off).kind !== "ident") return false;
+      off++;
+      count++;
+      if (this.peek(off).kind === ":") {
+        off++;
+        // skip type tokens until `,` or `)`
+        let bDepth = 0;
+        while (this.peek(off).kind !== "eof") {
+          const k = this.peek(off).kind;
+          if (k === "[") bDepth++;
+          else if (k === "]") bDepth--;
+          else if (bDepth === 0 && (k === "," || k === ")")) break;
+          off++;
+        }
+      }
+      while (this.peek(off).kind === "newline") off++;
+      if (this.peek(off).kind === ",") {
+        off++;
+        while (this.peek(off).kind === "newline") off++;
+        if (this.peek(off).kind === ")") break;
+      } else {
+        break;
+      }
+    }
+    if (count < 2 || this.peek(off).kind !== ")") return false;
+    off++;
+    return this.peek(off).kind === "=";
   }
 
   private isMultiTargetStmtAhead(): boolean {
@@ -2955,6 +3059,54 @@ class Parser {
       return this.parseVarDecls(false, false).map((decl) => ({ kind: "var", decl, span: decl.span }));
     }
 
+    // Tuple destructuring assignment: `(lo, hi) = priceRange(prices)` or `(lo, _) = ...`
+    if (this.check("(") && this.isTupleDestructAhead()) {
+      const tSpan = this.advance().span;
+      const targets: Array<{ name: string; typeName?: string; span: Span }> = [];
+      this.skipNewlines();
+      while (!this.check(")") && !this.check("eof")) {
+        const nt = this.expect("ident");
+        let tn: string | undefined;
+        if (this.check(":")) {
+          this.advance();
+          tn = this.parseTypeName();
+        }
+        targets.push({ name: nt.value, typeName: tn, span: nt.span });
+        this.skipNewlines();
+        if (this.check(",")) {
+          this.advance();
+          this.skipNewlines();
+        } else {
+          break;
+        }
+      }
+      this.expect(")");
+      this.expect("=");
+      const rhs = this.parseExpr();
+      const tmpName = `__tup_${tSpan.line}_${tSpan.col}_${tSpan.offset ?? 0}`;
+      const outStmts: Stmt[] = [
+        { kind: "assign", name: tmpName, op: "=", value: rhs, span: tSpan },
+      ];
+      for (let i = 0; i < targets.length; i++) {
+        const tgt = targets[i]!;
+        if (tgt.name === "_") continue;
+        outStmts.push({
+          kind: "assign",
+          name: tgt.name,
+          ...(tgt.typeName ? { typeName: tgt.typeName } : {}),
+          op: "=",
+          value: {
+            kind: "index",
+            object: { kind: "ident", name: tmpName, span: tgt.span },
+            index: { kind: "int", value: i, span: tgt.span },
+            span: tgt.span,
+          },
+          span: tgt.span,
+        });
+      }
+      return outStmts;
+    }
+
     // Parallel assignment (`a, b, c = 1, 2, 3`, `a, b = b, a`) or multi zero-value typed local (`code, first, idx: int`)
     if (this.isMultiTargetStmtAhead()) {
       const targets: Array<{ name: string; typeName?: string; span: Span }> = [];
@@ -3159,8 +3311,7 @@ class Parser {
         this.isKeyword("after", 1) ||
         this.isKeyword("max", 1) ||
         this.isKeyword("until", 1) ||
-        this.isKeyword("under", 1) ||
-        this.isKeyword("with", 1))
+        this.isKeyword("under", 1))
     ) {
       return this.parseRetryStmt();
     }
@@ -3176,14 +3327,17 @@ class Parser {
       return { kind: "postpone", span: t.span };
     }
 
+    if (this.isKeyword("errdefer")) {
+      throw new ParseError("Use 'unwind' instead of 'errdefer' for error-only cleanup", t.span);
+    }
+
     if (
       this.isKeyword("defer") ||
-      this.isKeyword("errdefer") ||
       (this.isKeyword("unwind") &&
         !["=", "+=", "-=", "(", ".", "["].includes(this.peek(1).kind))
     ) {
       const kw = this.advance().value;
-      const onErrorOnly = kw === "unwind" || kw === "errdefer";
+      const onErrorOnly = kw === "unwind";
       const body = this.check("{") ? this.parseBlock() : this.parseStmts();
       return { kind: "defer", onErrorOnly, body, span: t.span };
     }
@@ -3768,22 +3922,52 @@ class Parser {
 
   private parseAdd(): Expr {
     let left = this.parseMul();
-    while (this.check("+") || this.check("-")) {
+    while (this.check("+") || this.check("-") || this.check("+%") || this.check("-%")) {
       const op = this.advance();
       this.skipNewlines();
       const right = this.parseMul();
-      left = { kind: "binary", op: op.value, left, right, span: op.span };
+      if (op.kind === "+%" || op.kind === "-%") {
+        left = {
+          kind: "call",
+          callee: {
+            kind: "prop",
+            object: { kind: "prop", object: left, prop: "wrap", span: op.span },
+            prop: op.kind === "+%" ? "add" : "sub",
+            span: op.span,
+          },
+          args: [right],
+          namedArgs: [],
+          span: op.span,
+        };
+      } else {
+        left = { kind: "binary", op: op.value, left, right, span: op.span };
+      }
     }
     return left;
   }
 
   private parseMul(): Expr {
     let left = this.parseUnary();
-    while (this.check("*") || this.check("/") || this.check("%")) {
+    while (this.check("*") || this.check("/") || this.check("%") || this.check("*%")) {
       const op = this.advance();
       this.skipNewlines();
       const right = this.parseUnary();
-      left = { kind: "binary", op: op.value, left, right, span: op.span };
+      if (op.kind === "*%") {
+        left = {
+          kind: "call",
+          callee: {
+            kind: "prop",
+            object: { kind: "prop", object: left, prop: "wrap", span: op.span },
+            prop: "mul",
+            span: op.span,
+          },
+          args: [right],
+          namedArgs: [],
+          span: op.span,
+        };
+      } else {
+        left = { kind: "binary", op: op.value, left, right, span: op.span };
+      }
     }
     return left;
   }
@@ -3886,10 +4070,11 @@ class Parser {
         this.parseCallArgs(args, namedArgs);
         expr = { kind: "call", callee: expr, args, namedArgs, span };
       } else if (!this.disallowPostfixWith && this.isKeyword("with") && this.peek(1).kind === "{") {
-        const span = this.advance().span;
-        const rawEntries = this.parseRecordEntries();
-        const entries = rawEntries.filter((e) => !e.spread).map((e) => ({ key: e.key, value: e.value }));
-        expr = { kind: "struct_with", base: expr, entries, span };
+        const span = this.peek().span;
+        throw new ParseError(
+          "Use spread syntax '{ ...val, field: newVal }' instead of 'val with { ... }' ('with' is reserved for 'with target { ... }' blocks)",
+          span,
+        );
       } else if (
         this.check("?") &&
         ["newline", ";", "}", ")", ",", "]", "|", "eof"].includes(this.peek(1).kind)
@@ -4414,18 +4599,26 @@ class Parser {
 
   private parseMatchPattern(allowComma = false): MatchPattern {
     const first = this.parseSinglePattern();
-    if (!(this.check("|") || (allowComma && this.check(",")))) return first;
+    if (this.check("|")) {
+      throw new ParseError(
+        "Use comma-separated match patterns ('a, b => ...') instead of '|' ('|' is bitwise OR)",
+        this.peek().span,
+      );
+    }
+    if (!(allowComma && this.check(","))) return first;
     const patterns: MatchPattern[] = [first];
-    let usedPipe = false;
-    while (this.check("|") || (allowComma && this.check(","))) {
-      if (this.check("|")) usedPipe = true;
+    while (allowComma && this.check(",")) {
       this.advance();
       this.skipNewlines();
       patterns.push(this.parseSinglePattern());
+      if (this.check("|")) {
+        throw new ParseError(
+          "Use comma-separated match patterns ('a, b => ...') instead of '|' ('|' is bitwise OR)",
+          this.peek().span,
+        );
+      }
     }
-    return usedPipe
-      ? { kind: "or", patterns, deprecatedPipe: true, span: first.span }
-      : { kind: "or", patterns, span: first.span };
+    return { kind: "or", patterns, span: first.span };
   }
 
   private parseSignedNumber(): { value: number; span: Span } {

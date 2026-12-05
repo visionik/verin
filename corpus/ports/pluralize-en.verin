@@ -12,7 +12,7 @@ fn is_vowel(c: int): bool {
 
 fn is_uncountable(lw: str): bool {
   return match lw {
-    "fish" | "sheep" | "deer" | "series" | "species" | "aircraft" | "software" | "hardware" | "equipment" | "information" | "rice" | "money" | "news" | "data" => true
+    "fish", "sheep", "deer", "series", "species", "aircraft", "software", "hardware", "equipment", "information", "rice", "money", "news", "data" => true
     _ => false
   }
 }

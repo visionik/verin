@@ -19,6 +19,7 @@ import {
   isUnsignedBitwiseExpr,
 } from "./simd.ts";
 import { LlvmSimdEmitter, type LlvmSimdTarget } from "./simd-llvm.ts";
+import { collectExposedBuffers } from "./wasm-rt.ts";
 
 export interface EmitLlvmOptions extends EmitWasmOptions {
   /** Optional LLVM target triple (defaults to host / unspecified so `clang` picks native target). */
@@ -162,7 +163,7 @@ function llvmBodyHasTryPropagateOrNullReturn(stmts: Stmt[]): boolean {
       case "call": return checkE(e.callee) || e.args.some(checkE) || e.namedArgs.some((n) => checkE(n.value));
       case "prop": return checkE(e.object);
       case "index": return checkE(e.object) || checkE(e.index);
-      case "list": return e.items.some(checkE);
+      case "list": case "tuple": return e.items.some(checkE);
       case "record": return e.entries.some((en) => checkE(en.value));
       case "struct_lit": return e.entries.some((f) => checkE(f.value));
       case "struct_with": return checkE(e.base) || e.entries.some((f) => checkE(f.value));
@@ -1153,6 +1154,14 @@ class LlvmFnBuilder {
     this.aliasedLocals.clear();
     this.localStructType.clear();
     this.localSoaType.clear();
+    for (const v of this.ir.checked.program.vars) {
+      if (v.init.kind === "typed_array" && v.init.soa && this.structDecls.has(v.init.elemType)) {
+        this.localSoaType.set(v.name, v.init.elemType);
+      } else if (v.typeName?.startsWith("soa ")) {
+        const sb = v.typeName.slice(4).replace(/\[\]$/, "").trim();
+        if (this.structDecls.has(sb)) this.localSoaType.set(v.name, sb);
+      }
+    }
     this.localStrBuilders.clear();
     this.localListBuilders.clear();
     this.ownedU8MoveLocals.clear();
@@ -2849,6 +2858,14 @@ class LlvmFnBuilder {
     this.aliasedLocals.clear();
     this.localStructType.clear();
     this.localSoaType.clear();
+    for (const v of this.ir.checked.program.vars) {
+      if (v.init.kind === "typed_array" && v.init.soa && this.structDecls.has(v.init.elemType)) {
+        this.localSoaType.set(v.name, v.init.elemType);
+      } else if (v.typeName?.startsWith("soa ")) {
+        const sb = v.typeName.slice(4).replace(/\[\]$/, "").trim();
+        if (this.structDecls.has(sb)) this.localSoaType.set(v.name, sb);
+      }
+    }
     this.localStrBuilders.clear();
     this.localListBuilders.clear();
     this.ownedU8MoveLocals.clear();
@@ -2938,19 +2955,20 @@ class LlvmFnBuilder {
         this.isNonCapMethodCall(e) &&
         e.args.length === 1 &&
         ["u16be", "u16le", "u24be", "u24le", "u32be", "u32le"].includes(e.callee.prop) &&
-        !(e.callee.object.kind === "prop" && e.callee.object.prop === "push")
+        !(e.callee.object.kind === "prop" && (e.callee.object.prop === "push" || e.callee.object.prop === "write"))
       ) {
+        const targetObj = e.callee.object.kind === "prop" && e.callee.object.prop === "as" ? e.callee.object.object : e.callee.object;
         const off = this.emitI32Expr(e.args[0]);
         const blit =
-          e.callee.object.kind === "bytes_lit"
-            ? this.strings.internBytes(e.callee.object.hex)
-            : e.callee.object.kind === "ident"
-              ? this.localBytesLits.get(e.callee.object.name)
+          targetObj.kind === "bytes_lit"
+            ? this.strings.internBytes(targetObj.hex)
+            : targetObj.kind === "ident"
+              ? this.localBytesLits.get(targetObj.name)
               : undefined;
         if (blit && (e.callee.prop === "u32le" || e.callee.prop === "u32be" || e.callee.prop === "u16le" || e.callee.prop === "u16be")) {
           return this.emitInlineRodataBytesReadI32(blit.sym, blit.byteLen, e.callee.prop, off);
         }
-        const obj = this.emitExpr(e.callee.object);
+        const obj = this.emitExpr(targetObj);
         return this.emitInlineBytesReadU32I32(obj, e.callee.prop, off);
       }
       const bw = this.tryEmitBitwiseCallI32(e);
@@ -3246,6 +3264,18 @@ class LlvmFnBuilder {
     }
     if (objExpr.kind === "ident" && this.constRodataLists.has(objExpr.name)) {
       return String(this.constRodataLists.get(objExpr.name)!.len);
+    }
+    if (objExpr.kind === "ident" && this.localSoaType.has(objExpr.name)) {
+      const obj = this.emitExpr(objExpr);
+      const raw = this.fresh("sl_raw");
+      const sp = this.fresh("sl_p");
+      const fp0 = this.fresh("sl_f0");
+      const col0 = this.fresh("sl_c0");
+      this.emit(`${raw} = and i64 ${obj}, 281474976710655`);
+      this.emit(`${sp} = inttoptr i64 ${raw} to ptr`);
+      this.emit(`${fp0} = getelementptr inbounds %VerinStructHdr, ptr ${sp}, i32 1`);
+      this.emit(`${col0} = load i64, ptr ${fp0}, align 8`);
+      return this.emitInlineValLenI32(col0);
     }
     // Round 4 Bet (`list_pop_and_split_len`): `s.split(singleAsciiByte).len` -> O(N) memchr count with ZERO allocations!
     if (
@@ -6852,9 +6882,10 @@ class LlvmFnBuilder {
           if (
             expr.args.length === 1 &&
             ["u16be", "u16le", "u24be", "u24le", "u32be", "u32le", "u64be", "u64le"].includes(m) &&
-            !(expr.callee.object.kind === "prop" && expr.callee.object.prop === "push")
+            !(expr.callee.object.kind === "prop" && (expr.callee.object.prop === "push" || expr.callee.object.prop === "write"))
           ) {
-            const obj = this.emitExpr(expr.callee.object);
+            const targetObj = expr.callee.object.kind === "prop" && expr.callee.object.prop === "as" ? expr.callee.object.object : expr.callee.object;
+            const obj = this.emitExpr(targetObj);
             const off = this.emitI32Expr(expr.args[0]);
             return this.emitInlineBytesReadEndian(obj, m, off);
           }
@@ -7782,7 +7813,8 @@ class LlvmFnBuilder {
         this.emit(`${r} = call i64 @verin_get_prop_h(ptr %m, i64 ${subj}, ptr ${sym}, i32 ${byteLen}, i32 ${hash})`);
         return r;
       }
-      case "list": {
+      case "list":
+      case "tuple": {
         const l = this.fresh("lst");
         this.emit(`${l} = call i64 @verin_list_new(ptr %m)`);
         for (const it of expr.items) {
@@ -9440,7 +9472,7 @@ class LlvmFnBuilder {
 
     // v0.6 Three-dot method namespaces (`b.base64.url.encode()`, `c.take.until.any(set)`, `c.skip.while.in(set)`, `c.read.u64.dec()`, `c.read.u64.hex()`)
     const s2DotMethodNs = new Set([
-      "uri", "parse", "is", "eq", "trim", "strip", "find", "push", "peek", "next", "skip", "take",
+      "uri", "parse", "is", "eq", "trim", "strip", "find", "push", "write", "as", "peek", "next", "skip", "take",
       "hex", "base64", "utf8", "heap", "first", "read", "has", "starts", "ends",
     ]);
     if (
@@ -9474,7 +9506,7 @@ class LlvmFnBuilder {
       // Durable CoW guard for mutating 2-dot methods (`arr.heap.push`, `arr.heap.pop`, `b.push.*`)
       if (
         this.ir.hasTransact &&
-        (ns === "heap" || ns === "push") &&
+        (ns === "heap" || ns === "push" || ns === "write") &&
         expr.callee.object.object.kind === "ident" &&
         !this.localSlots.has(expr.callee.object.object.name)
       ) {
@@ -9609,14 +9641,40 @@ class LlvmFnBuilder {
         }
         const r = this.fresh("pb"); this.emit(`${r} = call i64 @verin_tbuf_push_byte(ptr %m, i64 ${recv}, i32 ${ch})`); return r;
       }
-      if (ns === "push" && expr.args.length === 1) {
-        const endianMap: Record<string, number> = { u16be: 0, u16le: 1, u32be: 2, u32le: 3, u64be: 4, u64le: 5, u24be: 6, u24le: 7 };
-        if (m in endianMap) {
-          const d = this.emitNumExpr(expr.args[0]);
-          const r = this.fresh("pbe");
-          this.emit(`${r} = call i64 @verin_tbuf_push_endian(ptr %m, i64 ${recv}, i32 ${endianMap[m]}, double ${d})`);
-          return r;
-        }
+      const endianMap: Record<string, number> = {
+        u16be: 0, u16le: 1, u32be: 2, u32le: 3, u64be: 4, u64le: 5, u24be: 6, u24le: 7,
+        i16be: 8, i16le: 9, i32be: 10, i32le: 11,
+      };
+      if (ns === "push" && expr.args.length === 1 && m in endianMap) {
+        const d = this.emitNumExpr(expr.args[0]);
+        const r = this.fresh("pbe");
+        this.emit(`${r} = call i64 @verin_tbuf_push_endian(ptr %m, i64 ${recv}, i32 ${endianMap[m]}, double ${d})`);
+        return r;
+      }
+      if (ns === "as" && expr.args.length === 1 && m in endianMap) {
+        const off = this.emitI32Expr(expr.args[0]);
+        const d = this.fresh("as_end");
+        const b = this.fresh("as_endb");
+        this.emit(`${d} = call double @verin_bytes_read_endian(i64 ${recv}, i32 ${endianMap[m]}, i32 ${off})`);
+        this.emit(`${b} = call i64 @verin_box_f64(double ${d})`);
+        return b;
+      }
+      if (ns === "write" && expr.args.length === 2 && m in endianMap) {
+        const off = this.emitI32Expr(expr.args[0]);
+        const d = this.emitNumExpr(expr.args[1]);
+        const r = this.fresh("wbe");
+        this.emit(`${r} = call i64 @verin_tbuf_write_endian(ptr %m, i64 ${recv}, i32 ${endianMap[m]}, i32 ${off}, double ${d})`);
+        return r;
+      }
+      if (ns === "utf8" && (m === "at" || m === "len") && expr.args.length === 1) {
+        const off = this.emitI32Expr(expr.args[0]);
+        const v = this.fresh("u8i");
+        const d = this.fresh("u8d");
+        const b = this.fresh("u8b");
+        this.emit(`${v} = call i32 @${m === "at" ? "verin_bytes_utf8_at" : "verin_bytes_utf8_len"}(i64 ${recv}, i32 ${off})`);
+        this.emit(`${d} = sitofp i32 ${v} to double`);
+        this.emit(`${b} = call i64 @verin_box_f64(double ${d})`);
+        return b;
       }
       if (ns === "push" && m === "int" && expr.args.length === 1) {
         const d = this.emitNumExpr(expr.args[0]);
@@ -9641,7 +9699,7 @@ class LlvmFnBuilder {
       // Durable CoW guard before mutating a durable Map / BitSet / TypedBuf directly (`cache.set`, `cache.del`, `cache.evict`, `bits.set`, `bits.clear`, `buf.copy`)
       if (
         this.ir.hasTransact &&
-        ["set", "del", "evict", "clear", "copy", "consume", "extend", "append", "push", "pop", "swap", "fill"].includes(m) &&
+        ["set", "del", "evict", "clear", "resize", "align", "copy", "consume", "extend", "append", "push", "pop", "swap", "fill"].includes(m) &&
         expr.callee.object.kind === "ident" &&
         !this.localSlots.has(expr.callee.object.name)
       ) {
@@ -9892,9 +9950,34 @@ class LlvmFnBuilder {
         this.emit(`${r} = call i64 @verin_tbuf_consume(ptr %m, i64 ${obj}, i32 ${n})`);
         return r;
       }
-      if (m === "clear" && expr.args.length === 0) {
-        const r = this.fresh("clr");
-        this.emit(`${r} = call i64 @verin_tbuf_consume(ptr %m, i64 ${obj}, i32 2147483647)`);
+      if (m === "align" && (expr.args.length === 1 || expr.args.length === 2)) {
+        const a = this.emitI32Expr(expr.args[0]);
+        const pad = expr.args.length === 2 ? this.emitI32Expr(expr.args[1]) : "0";
+        const r = this.fresh("aln");
+        this.emit(`${r} = call i64 @verin_tbuf_align(ptr %m, i64 ${obj}, i32 ${a}, i32 ${pad})`);
+        return r;
+      }
+      if ((m === "resize" && expr.args.length === 1) || (m === "clear" && expr.args.length === 0)) {
+        const n = m === "resize" ? this.emitI32Expr(expr.args[0]) : "0";
+        if (expr.callee.object.kind === "ident" && this.localSoaType.has(expr.callee.object.name)) {
+          const decl = this.structDecls.get(this.localSoaType.get(expr.callee.object.name)!)!;
+          const raw = this.fresh("sr_raw");
+          const sp = this.fresh("sr_p");
+          const cfp0 = this.fresh("sr_c0");
+          this.emit(`${raw} = and i64 ${obj}, 281474976710655`);
+          this.emit(`${sp} = inttoptr i64 ${raw} to ptr`);
+          this.emit(`${cfp0} = getelementptr inbounds %VerinStructHdr, ptr ${sp}, i32 1`);
+          for (let i = 0; i < decl.fields.length; i++) {
+            const cp = this.fresh("srcp");
+            const col = this.fresh("srcol");
+            this.emit(`${cp} = getelementptr inbounds i64, ptr ${cfp0}, i32 ${i}`);
+            this.emit(`${col} = load i64, ptr ${cp}, align 8`);
+            this.emit(`call i64 @verin_tbuf_resize(ptr %m, i64 ${col}, i32 ${n})`);
+          }
+          return obj;
+        }
+        const r = this.fresh("rsz");
+        this.emit(`${r} = call i64 @verin_tbuf_resize(ptr %m, i64 ${obj}, i32 ${n})`);
         return r;
       }
       if (m === "get" && expr.args.length === 1) {
@@ -14801,9 +14884,13 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
         if (stmtCount > maxStmts || disallowedCall) return;
         if (s.kind === "return" && s.value) scanE(s.value);
         else if (s.kind === "assign") scanE(s.value);
+        else if (s.kind === "index_assign") { scanE(s.target); scanE(s.index); scanE(s.value); }
+        else if (s.kind === "prop_assign") { scanE(s.target); scanE(s.value); }
+        else if (s.kind === "var" && s.decl.init) scanE(s.decl.init);
         else if (s.kind === "expr") scanE(s.expr);
         else if (s.kind === "if") { scanE(s.cond); scanS(s.thenBranch); scanS(s.elseBranch); }
         else if (s.kind === "for") { stmtCount += 4; scanE(s.iterable); scanS(s.body); }
+        else if (s.kind === "while") { stmtCount += 4; scanE(s.cond); scanS(s.body); }
       }
     };
     scanS(body);
@@ -15666,6 +15753,134 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
       ...vw.params.map((_, i) => (pAbis[i] === "f64" ? `double %arg${i}` : pAbis[i] === "i1" ? `i1 %arg${i}` : `i64 %arg${i}`)),
     ].join(", ");
     fnsOut.push(vb.finish(`define ${llRet} @${pfx}view_${sanitizeSym(vw.name)}(${sigParams})`));
+  }
+
+  // 7b. Direct exported compute entry points (`export fn` & stateless `unit` `interface` `fn`, #46)
+  for (const fn of checked.program.fns) {
+    if (!fn.isExported || fn.typeParams?.length || fn.methodOf) continue;
+    const pAbis = fn.params.map((p) => {
+      const a = typeToParamAbi(p);
+      return a === "f64" || a === "i1" ? a : "val";
+    });
+    const rawR = typeToRetAbi(fn.returnType, fn.body);
+    const llRet: "double" | "i1" | "i64" = rawR === "f64" ? "double" : rawR === "i1" ? "i1" : "i64";
+    const eb = new LlvmFnBuilder(
+      ir,
+      strings,
+      llRet,
+      true,
+      userFnAbis,
+      autoStructs,
+      undefined,
+      scalarStructs,
+    );
+    const pRegs = fn.params.map((p, i) => ({
+      name: p.name,
+      reg: `%arg${i}`,
+      typeName: p.typeName,
+      abi: pAbis[i],
+    }));
+    eb.bindLocals(pRegs, fn.body);
+    const rSlot = eb.allocaSlot(llRet, "ef_r_");
+    if (llRet === "double") eb.emit(`store double 0.0, ptr ${rSlot}, align 8`);
+    else if (llRet === "i1") eb.emit(`store i1 false, ptr ${rSlot}, align 1`);
+    else eb.emit(`store i64 ${VERIN_NULL}, ptr ${rSlot}, align 8`);
+    for (let i = 0; i < fn.body.length; i++) {
+      if (eb.isTerminated()) break;
+      const st = fn.body[i];
+      if (i === fn.body.length - 1 && st.kind === "expr") {
+        if (llRet === "double") eb.emit(`store double ${eb.emitNumExpr(st.expr)}, ptr ${rSlot}, align 8`);
+        else if (llRet === "i1") eb.emit(`store i1 ${eb.emitBoolExpr(st.expr)}, ptr ${rSlot}, align 1`);
+        else eb.emit(`store i64 ${eb.emitExpr(st.expr)}, ptr ${rSlot}, align 8`);
+      } else {
+        eb.emitStmt(st);
+      }
+    }
+    if (!eb.isTerminated()) {
+      const rv = eb.fresh("efr");
+      eb.emit(`${rv} = load ${llRet}, ptr ${rSlot}, align ${llRet === "i1" ? 1 : 8}`);
+      eb.emitTerm(`ret ${llRet} ${rv}`);
+    }
+    const sigParams = [
+      "ptr noalias %m",
+      ...fn.params.map((_, i) => (pAbis[i] === "f64" ? `double %arg${i}` : pAbis[i] === "i1" ? `i1 %arg${i}` : `i64 %arg${i}`)),
+    ].join(", ");
+    const exportSym = isWasm32 ? `verin_export_${sanitizeSym(fn.name)}` : `${pfx}${sanitizeSym(fn.name)}`;
+    fnsOut.push(eb.finish(`define ${llRet} @${exportSym}(${sigParams})`));
+  }
+
+  // 7c. Zero-copy buffer pointer & length accessors for module-level typed arrays & `soa Struct[]` (#44)
+  {
+    const exposedBuffers = collectExposedBuffers(checked);
+    const rootFieldByName = new Map(ir.fields.filter((f) => f.scope === "root").map((f) => [f.name, f]));
+    const structByName = new Map((checked.program.structs ?? []).map((s) => [s.name, s]));
+    const ptrRet = isWasm32 ? "i32" : "ptr";
+    const toPtrRet = (pReg: string) =>
+      isWasm32 ? `  %out = ptrtoint ptr ${pReg} to i32\n  ret i32 %out` : `  ret ptr ${pReg}`;
+    for (const bm of exposedBuffers) {
+      const rf = rootFieldByName.get(bm.name);
+      if (!rf) continue;
+      const symName = sanitizeSym(bm.name);
+      const bufPfx = isWasm32 ? "verin_" : pfx;
+      if (bm.kind === "typed_array") {
+        fnsOut.push(
+          `define ${ptrRet} @${bufPfx}buf_ptr_${symName}(ptr noalias %m) {\nentry:\n` +
+            `  %fp = getelementptr inbounds %MachineState, ptr %m, i32 0, i32 ${rf.structFieldIdx}\n` +
+            `  %v = load i64, ptr %fp, align 8\n` +
+            `  %raw = and i64 %v, 281474976710655\n` +
+            `  %tb = inttoptr i64 %raw to ptr\n` +
+            `  %dp_slot = getelementptr inbounds %VerinTypedBuf, ptr %tb, i32 0, i32 7\n` +
+            `  %dp = load ptr, ptr %dp_slot, align ${isWasm32 ? 4 : 8}\n` +
+            `${toPtrRet("%dp")}\n}`,
+        );
+        fnsOut.push(
+          `define i32 @${bufPfx}buf_len_${symName}(ptr noalias %m) {\nentry:\n` +
+            `  %fp = getelementptr inbounds %MachineState, ptr %m, i32 0, i32 ${rf.structFieldIdx}\n` +
+            `  %v = load i64, ptr %fp, align 8\n` +
+            `  %raw = and i64 %v, 281474976710655\n` +
+            `  %tb = inttoptr i64 %raw to ptr\n` +
+            `  %lp = getelementptr inbounds %VerinTypedBuf, ptr %tb, i32 0, i32 1\n` +
+            `  %len = load i32, ptr %lp, align 4\n` +
+            `  ret i32 %len\n}`,
+        );
+      } else if (bm.kind === "soa" && bm.structName && bm.fields) {
+        const st = structByName.get(bm.structName);
+        if (!st) continue;
+        fnsOut.push(
+          `define i32 @${bufPfx}buf_len_${symName}(ptr noalias %m) {\nentry:\n` +
+            `  %fp = getelementptr inbounds %MachineState, ptr %m, i32 0, i32 ${rf.structFieldIdx}\n` +
+            `  %v = load i64, ptr %fp, align 8\n` +
+            `  %raw = and i64 %v, 281474976710655\n` +
+            `  %sp = inttoptr i64 %raw to ptr\n` +
+            `  %c0p = getelementptr inbounds %VerinStructHdr, ptr %sp, i32 1\n` +
+            `  %c0v = load i64, ptr %c0p, align 8\n` +
+            `  %c0r = and i64 %c0v, 281474976710655\n` +
+            `  %tb = inttoptr i64 %c0r to ptr\n` +
+            `  %lp = getelementptr inbounds %VerinTypedBuf, ptr %tb, i32 0, i32 1\n` +
+            `  %len = load i32, ptr %lp, align 4\n` +
+            `  ret i32 %len\n}`,
+        );
+        for (const f of bm.fields) {
+          const fIdx = st.fields.findIndex((x) => x.name === f.name);
+          if (fIdx < 0) continue;
+          fnsOut.push(
+            `define ${ptrRet} @${bufPfx}buf_ptr_${symName}_${sanitizeSym(f.name)}(ptr noalias %m) {\nentry:\n` +
+              `  %fp = getelementptr inbounds %MachineState, ptr %m, i32 0, i32 ${rf.structFieldIdx}\n` +
+              `  %v = load i64, ptr %fp, align 8\n` +
+              `  %raw = and i64 %v, 281474976710655\n` +
+              `  %sp = inttoptr i64 %raw to ptr\n` +
+              `  %cfp0 = getelementptr inbounds %VerinStructHdr, ptr %sp, i32 1\n` +
+              `  %cp = getelementptr inbounds i64, ptr %cfp0, i32 ${fIdx}\n` +
+              `  %cv = load i64, ptr %cp, align 8\n` +
+              `  %cr = and i64 %cv, 281474976710655\n` +
+              `  %tb = inttoptr i64 %cr to ptr\n` +
+              `  %dp_slot = getelementptr inbounds %VerinTypedBuf, ptr %tb, i32 0, i32 7\n` +
+              `  %dp = load ptr, ptr %dp_slot, align ${isWasm32 ? 4 : 8}\n` +
+              `${toPtrRet("%dp")}\n}`,
+          );
+        }
+      }
+    }
   }
   {
     const b = new LlvmFnBuilder(ir, strings, "i64", true, userFnAbis, autoStructs, undefined, scalarStructs);
@@ -16814,6 +17029,9 @@ entry:
     `declare i64 @verin_tbuf_push(ptr, i64, i64)`,
     `declare i64 @verin_tbuf_push_byte(ptr, i64, i32)`,
     `declare i64 @verin_tbuf_push_endian(ptr, i64, i32, double)`,
+    `declare i64 @verin_tbuf_write_endian(ptr, i64, i32, i32, double)`,
+    `declare i64 @verin_tbuf_align(ptr, i64, i32, i32)`,
+    `declare i64 @verin_tbuf_resize(ptr, i64, i32)`,
     `declare i64 @verin_tbuf_pop(ptr, i64)`,
     `declare void @verin_tbuf_swap(i64, i32, i32)`,
     `declare void @verin_tbuf_fill(ptr, i64, i64)`,
@@ -16821,6 +17039,8 @@ entry:
     `declare i64 @verin_tbuf_consume(ptr, i64, i32)`,
     `declare i64 @verin_tbuf_slice(ptr, i64, i32, i32)`,
     `declare double @verin_bytes_read_endian(i64, i32, i32)`,
+    `declare i32 @verin_bytes_utf8_at(i64, i32)`,
+    `declare i32 @verin_bytes_utf8_len(i64, i32)`,
     `declare i64 @verin_tbuf_to_str(ptr, i64)`,
     `declare i64 @verin_tbuf_into_str(ptr, i64)`,
     `declare i64 @verin_cursor_new(ptr, i64)`,
@@ -17013,7 +17233,79 @@ export function emitCHeader(checked: CheckedProgram, options: EmitLlvmOptions = 
         "VerinMachine* m",
         ...vw.params.map((p) => `${cParamTy(p.typeName)} p_${sanitizeSym(p.name)}`),
       ].join(", ");
-      return `${retC} ${pfx}view_${sanitizeSym(vw.name)}(${paramsC});`;
+      const sym = `${pfx}view_${sanitizeSym(vw.name)}`;
+      const snake = `${pfx}view_${sanitizeSym(vw.name.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase())}`;
+      const callArgs = ["m", ...vw.params.map((p) => `p_${sanitizeSym(p.name)}`)].join(", ");
+      const isBytesRet = retClean === "bytes" || retClean === "u8[]";
+      const declLines: string[] = [`${retC} ${sym}(${paramsC});`];
+      if (snake !== sym) declLines.push(`#define ${snake} ${sym}`);
+      if (isBytesRet && retC === "VerinVal") {
+        declLines.push(`static inline VerinBytesView ${sym}_bytes(${paramsC}) { return verin_as_bytes_view(${sym}(${callArgs})); }`);
+        if (snake !== sym) declLines.push(`#define ${snake}_bytes ${sym}_bytes`);
+      }
+      return declLines.join("\n");
+    })),
+    ...(checked.program.fns
+      .filter((fn) => fn.isExported && !fn.typeParams?.length && !fn.methodOf)
+      .map((fn) => {
+        const cParamTy = (t?: string): string => {
+          if (!t) return "VerinVal";
+          const c = t.trim();
+          if (LLVM_SCALAR_NUM_TYPES.has(c) || enumNamesHdr.has(c)) return "double";
+          if (c === "bool") return "bool";
+          return "VerinVal";
+        };
+        const cRetTy = (t?: string): string => {
+          if (!t) return "VerinVal";
+          const c = t.trim();
+          if (LLVM_SCALAR_NUM_TYPES.has(c) || enumNamesHdr.has(c)) return "double";
+          if (c === "bool") return "bool";
+          return "VerinVal";
+        };
+        const retClean = (fn.returnType ?? "").trim();
+        const retC = llvmBodyHasTryPropagateOrNullReturn(fn.body) ? "VerinVal" : cRetTy(fn.returnType);
+        const paramsC = [
+          "VerinMachine* m",
+          ...fn.params.map((p) => `${cParamTy(p.typeName)} p_${sanitizeSym(p.name)}`),
+        ].join(", ");
+        const callArgs = ["m", ...fn.params.map((p) => `p_${sanitizeSym(p.name)}`)].join(", ");
+        const sym = `${pfx}${sanitizeSym(fn.name)}`;
+        const snake = `${pfx}${sanitizeSym(fn.name.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase())}`;
+        const isBytesRet = retClean === "bytes" || retClean === "u8[]";
+        const declLines: string[] = [`${retC} ${sym}(${paramsC});`];
+        if (snake !== sym) declLines.push(`#define ${snake} ${sym}`);
+        if (isBytesRet && retC === "VerinVal") {
+          declLines.push(`static inline VerinBytesView ${sym}_bytes(${paramsC}) { return verin_as_bytes_view(${sym}(${callArgs})); }`);
+          if (snake !== sym) declLines.push(`#define ${snake}_bytes ${sym}_bytes`);
+        }
+        return declLines.join("\n");
+      })),
+    ...(collectExposedBuffers(checked).flatMap((bm) => {
+      const symName = sanitizeSym(bm.name);
+      const cElemPtr = (el?: string) => {
+        switch (el) {
+          case "u8": case "bool": return "uint8_t*";
+          case "i8": return "int8_t*";
+          case "u16": return "uint16_t*";
+          case "i16": return "int16_t*";
+          case "u32": return "uint32_t*";
+          case "i32": return "int32_t*";
+          case "u64": return "uint64_t*";
+          case "i64": return "int64_t*";
+          case "f32": return "float*";
+          default: return "double*";
+        }
+      };
+      if (bm.kind === "typed_array") {
+        return [
+          `${cElemPtr(bm.elemType)} ${pfx}buf_ptr_${symName}(VerinMachine* m);`,
+          `int32_t ${pfx}buf_len_${symName}(VerinMachine* m);`,
+        ];
+      }
+      return [
+        `int32_t ${pfx}buf_len_${symName}(VerinMachine* m);`,
+        ...(bm.fields ?? []).map((f) => `${cElemPtr(f.elemType)} ${pfx}buf_ptr_${symName}_${sanitizeSym(f.name)}(VerinMachine* m);`),
+      ];
     })),
     `VerinVal ${pfx}machine_snapshot_json(VerinMachine* m);`,
     `int32_t ${pfx}machine_migrate(VerinMachine* m, int32_t mig_idx);`,

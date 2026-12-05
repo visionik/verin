@@ -211,6 +211,7 @@ const IMPORTS: ImportDef[] = [
   /* 79 */ { name: "lm_str_from_mem", params: [VAL_I32, VAL_I32], results: [VAL_I32] },
   /* 80 */ { name: "lm_host_index_set", params: [VAL_I32, VAL_I32, VAL_I32], results: [] },
   /* 81 */ { name: "lm_read_endian", params: [VAL_I32, VAL_I32, VAL_I32], results: [VAL_F64] },
+  /* 82 */ { name: "lm_host_tbuf_op", params: [VAL_I32, VAL_I32, VAL_I32, VAL_I32, VAL_F64], results: [VAL_I32] },
 ];
 
 export type ExecutionMode = "safe" | "fast" | "raw";
@@ -465,6 +466,7 @@ class StringPool {
   parThunks: Array<{ name: string; body: Uint8Array }> = [];
   aesHelperFuncIdx = -1;
   clmulHelperFuncIdx = -1;
+  readonly calledFns = new Set<number>();
 
   /** Lazily intern a 4KB slicing-by-4 CRC32 table in WASM .rodata (only emitted if crc32/crc32c is used). */
   internCrc32S4Table(poly: number): number {
@@ -613,7 +615,7 @@ function exprHasTryPropagateOrNullReturn(stmts: Stmt[]): boolean {
       case "call": return checkE(e.callee) || e.args.some(checkE) || e.namedArgs.some((n) => checkE(n.value));
       case "prop": return checkE(e.object);
       case "index": return checkE(e.object) || checkE(e.index);
-      case "list": return e.items.some(checkE);
+      case "list": case "tuple": return e.items.some(checkE);
       case "record": return e.entries.some((en) => checkE(en.value));
       case "struct_lit": return e.entries.some((f) => checkE(f.value));
       case "struct_with": return checkE(e.base) || e.entries.some((f) => checkE(f.value));
@@ -1168,6 +1170,14 @@ class FnBuilder {
     this.hoistedLoopIterI32.clear();
     this.localStructType.clear();
     this.localSoaType.clear();
+    for (const v of this.checked.program.vars) {
+      if (v.init.kind === "typed_array" && v.init.soa && this.structDecls.has(v.init.elemType)) {
+        this.localSoaType.set(v.name, v.init.elemType);
+      } else if (v.typeName?.startsWith("soa ")) {
+        const sb = v.typeName.slice(4).replace(/\[\]$/, "").trim();
+        if (this.structDecls.has(sb)) this.localSoaType.set(v.name, sb);
+      }
+    }
     this.simdLocals.clear();
     this.unsignedVars = collectUnsignedVarNames(this.checked, paramBindings, body);
     this.simdEnv = collectSimdLocals(paramBindings, body, this.fnRetSimd);
@@ -1581,8 +1591,9 @@ class FnBuilder {
             p === "indexOf" || p === "charCode" || p === "find" || p === "remaining" || p === "cmp" || p === "xxhash32" || p === "crc32" || p === "crc32c" || p === "bsearch" ||
             (p === "count" && expr.args.length === 0) ||
             (p === "byte" && !(expr.callee.object.kind === "prop" && expr.callee.object.prop === "push")) ||
-            (["u16be", "u16le", "u24be", "u24le", "u32be", "u32le", "u64be", "u64le"].includes(p) &&
-              !(expr.callee.object.kind === "prop" && expr.callee.object.prop === "push")) ||
+            (["u16be", "u16le", "u24be", "u24le", "u32be", "u32le", "u64be", "u64le", "i16be", "i16le", "i32be", "i32le"].includes(p) &&
+              !(expr.callee.object.kind === "prop" && (expr.callee.object.prop === "push" || expr.callee.object.prop === "write"))) ||
+            (expr.callee.object.kind === "prop" && expr.callee.object.prop === "utf8" && (p === "at" || p === "len")) ||
             (["and", "or", "not", "band", "bor", "bxor", "bnot", "shl", "shr", "rotl", "rotr", "popcnt", "clz", "ctz", "bswap"].includes(p) ||
               (p === "xor" && (this.isKnownNumericWith(expr.callee.object, numSet) || (expr.args.length === 1 && this.isKnownNumericWith(expr.args[0]!, numSet)))))
           ) return true;
@@ -2479,11 +2490,29 @@ class FnBuilder {
           }
           if (
             expr.args.length === 1 &&
-            ["u16be", "u16le", "u24be", "u24le", "u32be", "u32le", "u64be", "u64le"].includes(m) &&
-            !(expr.callee.object.kind === "prop" && expr.callee.object.prop === "push")
+            expr.callee.object.kind === "prop" &&
+            expr.callee.object.prop === "utf8" &&
+            (m === "at" || m === "len")
           ) {
-            const endianMap: Record<string, number> = { u16be: 0, u16le: 1, u32be: 2, u32le: 3, u64be: 4, u64le: 5, u24be: 6, u24le: 7 };
-            this.emitExpr(expr.callee.object, false);
+            this.emitExpr(expr.callee.object.object, false);
+            this.emitExprAsI32(expr.args[0]);
+            this.call(m === "at" ? this.lm.bytes_utf8_at : this.lm.bytes_utf8_len);
+            this.emit(OP_F64_CONVERT_I32_S);
+            return;
+          }
+          if (
+            expr.args.length === 1 &&
+            ["u16be", "u16le", "u24be", "u24le", "u32be", "u32le", "u64be", "u64le", "i16be", "i16le", "i32be", "i32le"].includes(m) &&
+            !(expr.callee.object.kind === "prop" && (expr.callee.object.prop === "push" || expr.callee.object.prop === "write"))
+          ) {
+            const endianMap: Record<string, number> = {
+              u16be: 0, u16le: 1, u32be: 2, u32le: 3, u64be: 4, u64le: 5, u24be: 6, u24le: 7,
+              i16be: 8, i16le: 9, i32be: 10, i32le: 11,
+            };
+            const target = expr.callee.object.kind === "prop" && expr.callee.object.prop === "as"
+              ? expr.callee.object.object
+              : expr.callee.object;
+            this.emitExpr(target, false);
             this.i32Const(endianMap[m]);
             this.emitExprAsI32(expr.args[0]);
             this.call(this.lm.bytes_read_endian);
@@ -3187,7 +3216,7 @@ class FnBuilder {
         case "prop": return checkE(e.object);
         case "index": return checkE(e.object) || checkE(e.index);
         case "call": return checkE(e.callee) || e.args.some(checkE) || e.namedArgs.some((n) => checkE(n.value));
-        case "list": return e.items.some(checkE);
+        case "list": case "tuple": return e.items.some(checkE);
         case "record": return e.entries.some((en) => checkE(en.value));
         case "struct_lit": return e.entries.some((f) => checkE(f.value));
         case "struct_with": return checkE(e.base) || e.entries.some((f) => checkE(f.value));
@@ -3273,6 +3302,7 @@ class FnBuilder {
   }
 
   call(fnIdx: number): void {
+    this.pool.calledFns.add(fnIdx);
     this.code.u8(OP_CALL);
     this.code.uleb(fnIdx);
   }
@@ -5555,7 +5585,8 @@ class FnBuilder {
         this.pushStrPtrLen(expr.prop);
         this.call(FN.get_prop);
         return;
-      case "list": {
+      case "list":
+      case "tuple": {
         const l = this.allocI32();
         this.call(FN.list_new);
         this.localSet(l);
@@ -6647,12 +6678,38 @@ class FnBuilder {
             this.call(this.lm.str_builder_push_hex);
             return;
           }
-          if (ns === "push" && expr.args.length === 1 && ["u16be", "u16le", "u24be", "u24le", "u32be", "u32le", "u64be", "u64le"].includes(m)) {
-            const endianMap: Record<string, number> = { u16be: 0, u16le: 1, u32be: 2, u32le: 3, u64be: 4, u64le: 5, u24be: 6, u24le: 7 };
+          const endianMap: Record<string, number> = {
+            u16be: 0, u16le: 1, u32be: 2, u32le: 3, u64be: 4, u64le: 5, u24be: 6, u24le: 7,
+            i16be: 8, i16le: 9, i32be: 10, i32le: 11,
+          };
+          if (ns === "push" && expr.args.length === 1 && m in endianMap) {
             this.emitExpr(expr.callee.object.object, false);
             this.i32Const(endianMap[m]);
             this.emitNumExpr(expr.args[0]);
             this.call(this.lm.bytes_push_endian);
+            return;
+          }
+          if (ns === "as" && expr.args.length === 1 && m in endianMap) {
+            this.emitExpr(expr.callee.object.object, false);
+            this.i32Const(endianMap[m]);
+            this.emitExprAsI32(expr.args[0]);
+            this.call(this.lm.bytes_read_endian);
+            this.call(FN.box_f64);
+            return;
+          }
+          if (ns === "write" && expr.args.length === 2 && m in endianMap) {
+            this.emitExpr(expr.callee.object.object, false);
+            this.i32Const(endianMap[m]);
+            this.emitExprAsI32(expr.args[0]);
+            this.emitNumExpr(expr.args[1]);
+            this.call(this.lm.bytes_write_endian);
+            return;
+          }
+          if (ns === "utf8" && (m === "at" || m === "len") && expr.args.length === 1) {
+            this.emitExpr(expr.callee.object.object, false);
+            this.emitExprAsI32(expr.args[0]);
+            this.call(m === "at" ? this.lm.bytes_utf8_at : this.lm.bytes_utf8_len);
+            this.call(FN.box_i32);
             return;
           }
           if (ns === "peek" && m === "byte" && expr.args.length === 0) {
@@ -7354,10 +7411,38 @@ class FnBuilder {
             this.call(this.lm.tbuf_consume);
             return;
           }
-          if (this.lm && m === "clear" && expr.args.length === 0) {
+          if (this.lm && m === "align" && (expr.args.length === 1 || expr.args.length === 2)) {
             this.emitExpr(obj, false);
-            this.i32Const(0x7fffffff);
-            this.call(this.lm.tbuf_consume);
+            this.emitExprAsI32(expr.args[0]);
+            if (expr.args.length === 2) this.emitExprAsI32(expr.args[1]); else this.i32Const(0);
+            this.call(this.lm.bytes_align);
+            return;
+          }
+          if (this.lm && (m === "resize" && expr.args.length === 1 || m === "clear" && expr.args.length === 0)) {
+            if (obj.kind === "ident" && this.localSoaType.has(obj.name)) {
+              const decl = this.structDecls.get(this.localSoaType.get(obj.name)!)!;
+              const soaH = this.allocI32();
+              const soaPtr = this.allocI32();
+              const newLenL = this.allocI32();
+              this.emitExpr(obj, false);
+              this.localTee(soaH);
+              this.i32Const(LM_PTR_MASK); this.emit(OP_I32_AND);
+              this.localSet(soaPtr);
+              if (m === "resize") this.emitExprAsI32(expr.args[0]); else this.i32Const(0);
+              this.localSet(newLenL);
+              for (let i = 0; i < decl.fields.length; i++) {
+                this.localGet(soaPtr);
+                this.emit(OP_I32_LOAD, 0x00, ...uleb(12 + i * 4));
+                this.localGet(newLenL);
+                this.call(this.lm.tbuf_resize);
+                this.emit(OP_DROP);
+              }
+              this.localGet(soaH);
+              return;
+            }
+            this.emitExpr(obj, false);
+            if (m === "resize") this.emitExprAsI32(expr.args[0]); else this.i32Const(0);
+            this.call(this.lm.tbuf_resize);
             return;
           }
           if (this.lm && m === "get" && expr.args.length === 1) {
@@ -10306,7 +10391,7 @@ export function emitWasm(checked: CheckedProgram, options: EmitWasmOptions = {})
         case "unary": case "try": case "try_propagate": case "spread": return checkE(e.expr);
         case "ternary": return checkE(e.cond) || checkE(e.thenExpr) || checkE(e.elseExpr);
         case "prop": return checkE(e.object);
-        case "list": return e.items.some(checkE);
+        case "list": case "tuple": return e.items.some(checkE);
         case "record": return e.entries.some((en) => checkE(en.value));
         case "string": case "shell": return e.parts.some((p) => p.kind === "expr" && checkE(p.expr));
         case "range": return checkE(e.start) || checkE(e.end);
@@ -10408,6 +10493,7 @@ export function emitWasm(checked: CheckedProgram, options: EmitWasmOptions = {})
         lm_str_from_mem: FN.lm_str_from_mem,
         lm_host_index_set: FN.lm_host_index_set,
         lm_read_endian: FN.lm_read_endian,
+        lm_host_tbuf_op: FN.lm_host_tbuf_op,
       })
     : { fns: null as LmFnTable | null, typeIds: [] as number[], bodies: [] as Uint8Array[] };
 
@@ -10798,6 +10884,23 @@ export function emitWasm(checked: CheckedProgram, options: EmitWasmOptions = {})
     b.localGet(retLocal);
     return b.finish();
   });
+
+  if (usesLm && lm.bodies.length > 0) {
+    const lmStartIdx = baseIdx + 8 + checked.program.fns.length + directViewInfos.length;
+    const unreachStub = new Uint8Array([0x03, 0x00, 0x00, 0x0b]);
+    for (const fnIdx of [
+      lm.fns.bytes_write_endian,
+      lm.fns.bytes_align,
+      lm.fns.bytes_utf8_at,
+      lm.fns.bytes_utf8_len,
+      lm.fns.tbuf_resize,
+    ]) {
+      if (!pool.calledFns.has(fnIdx)) {
+        const bi = fnIdx - lmStartIdx;
+        if (bi >= 0 && bi < lm.bodies.length) lm.bodies[bi] = unreachStub;
+      }
+    }
+  }
 
   const parThunkTypeId = pool.parThunks.length > 0 ? getType([VAL_I32, VAL_I32], [VAL_I32]) : -1;
   const parThunkBaseIdx = baseIdx + 8 + userFnBodies.length + directViewBodies.length + lm.bodies.length + cryptoHelperBodies.length;

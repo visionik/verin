@@ -225,7 +225,7 @@ export interface HostOptions {
   allow?: string[];
   /** Enforce monotonic read-only filesystem mode (`caps(fs: "ro")`) at the outermost host boundary. */
   fsReadOnly?: boolean;
-  /** Declarative per-node capability attenuation (from `flow` `with { sh: ..., fs: ..., web: ..., net: ... }`). */
+  /** Declarative per-node capability attenuation (from `flow` `under caps(sh: ..., fs: ..., web: ..., net: ...)`). */
   capAttenuation?: NodeCapAttenuation;
   /** Maximum bytes retained for subprocess stderr circular tail buffer (default: 16384 or VERIN_STDERR_TAIL_BYTES). */
   stderrTailBytes?: number;
@@ -1498,12 +1498,12 @@ function createRuntime(
     const att = options.capAttenuation;
     if (att?.fsReadOnly) {
       if (!att.fsReadOnly.some((pat) => globMatch(pat, rel))) {
-        throw new Error(`Capability denied: path '${rel}' blocked by 'with { fs: fs.readonly(...) }'`);
+        throw new Error(`Capability denied: path '${rel}' blocked by 'under caps(fs: fs.readonly(...))'`);
       }
     }
     if (att?.fsAllow) {
       if (!att.fsAllow.some((pat) => globMatch(pat, rel))) {
-        throw new Error(`Capability denied: path '${rel}' blocked by 'with { fs: fs.allow(...) }'`);
+        throw new Error(`Capability denied: path '${rel}' blocked by 'under caps(fs: fs.allow(...))'`);
       }
     }
     return full;
@@ -1697,18 +1697,91 @@ function createRuntime(
       const v = deref(valH);
       const b = v instanceof Uint8Array ? v : typeof v === "string" ? textEncoder.encode(v) : Array.isArray(v) ? Uint8Array.from(v, (x) => Number(x) & 0xff) : null;
       if (!b) return 0;
-      const nb = mode <= 1 ? 2 : mode <= 3 ? 4 : mode <= 5 ? 8 : 3;
+      const nb = (mode === 0 || mode === 1 || mode === 8 || mode === 9) ? 2 : (mode === 2 || mode === 3 || mode === 10 || mode === 11) ? 4 : (mode === 4 || mode === 5) ? 8 : 3;
       if (off < 0 || off + nb > b.length) return 0;
       if (mode === 0) return ((b[off] << 8) | b[off + 1]) >>> 0;
       if (mode === 1) return ((b[off + 1] << 8) | b[off]) >>> 0;
+      if (mode === 8) return (((b[off] << 8) | b[off + 1]) << 16) >> 16;
+      if (mode === 9) return (((b[off + 1] << 8) | b[off]) << 16) >> 16;
       if (mode === 2) return (((b[off] << 24) | (b[off + 1] << 16) | (b[off + 2] << 8) | b[off + 3]) >>> 0);
       if (mode === 3) return (((b[off + 3] << 24) | (b[off + 2] << 16) | (b[off + 1] << 8) | b[off]) >>> 0);
+      if (mode === 10) return ((b[off] << 24) | (b[off + 1] << 16) | (b[off + 2] << 8) | b[off + 3]) | 0;
+      if (mode === 11) return ((b[off + 3] << 24) | (b[off + 2] << 16) | (b[off + 1] << 8) | b[off]) | 0;
       if (mode === 6) return (((b[off] << 16) | (b[off + 1] << 8) | b[off + 2]) >>> 0);
       if (mode === 7) return (((b[off + 2] << 16) | (b[off + 1] << 8) | b[off]) >>> 0);
       let u = 0n;
       if (mode === 4) { for (let i = 0; i < 8; i++) u = (u << 8n) | BigInt(b[off + i]); }
       else { for (let i = 7; i >= 0; i--) u = (u << 8n) | BigInt(b[off + i]); }
       return Number(u);
+    },
+    lm_host_tbuf_op: (op: number, valH: number, a: number, bArg: number, val: number) => {
+      const v = deref(valH);
+      const encodeEndian = (mode: number, num: number): number[] => {
+        const nm = mode >= 8 ? mode - 8 : mode;
+        const u = BigInt.asUintN(64, BigInt(Math.trunc(num)));
+        if (nm === 0) return [Number((u >> 8n) & 0xffn), Number(u & 0xffn)];
+        if (nm === 1) return [Number(u & 0xffn), Number((u >> 8n) & 0xffn)];
+        if (nm === 2) return [Number((u >> 24n) & 0xffn), Number((u >> 16n) & 0xffn), Number((u >> 8n) & 0xffn), Number(u & 0xffn)];
+        if (nm === 3) return [Number(u & 0xffn), Number((u >> 8n) & 0xffn), Number((u >> 16n) & 0xffn), Number((u >> 24n) & 0xffn)];
+        if (nm === 6) return [Number((u >> 16n) & 0xffn), Number((u >> 8n) & 0xffn), Number(u & 0xffn)];
+        if (nm === 7) return [Number(u & 0xffn), Number((u >> 8n) & 0xffn), Number((u >> 16n) & 0xffn)];
+        const out: number[] = [];
+        if (nm === 4) { for (let i = 7; i >= 0; i--) out.push(Number((u >> BigInt(i * 8)) & 0xffn)); }
+        else { for (let i = 0; i < 8; i++) out.push(Number((u >> BigInt(i * 8)) & 0xffn)); }
+        return out;
+      };
+      if (op === 0) { // push_endian
+        const bs = encodeEndian(a, val);
+        if (Array.isArray(v)) { for (const x of bs) v.push(x); return valH; }
+        return valH;
+      }
+      if (op === 1) { // write_endian(mode=a, off=bArg, val)
+        const bs = encodeEndian(a, val);
+        if (Array.isArray(v) && bArg >= 0 && bArg + bs.length <= v.length) {
+          for (let i = 0; i < bs.length; i++) v[bArg + i] = bs[i];
+        } else if (v instanceof Uint8Array && bArg >= 0 && bArg + bs.length <= v.length) {
+          for (let i = 0; i < bs.length; i++) v[bArg + i] = bs[i];
+        }
+        return valH;
+      }
+      if (op === 2) { // align(align=a, pad=bArg)
+        if (Array.isArray(v) && a > 1) {
+          const rem = v.length % a;
+          if (rem !== 0) {
+            const need = a - rem;
+            for (let i = 0; i < need; i++) v.push(bArg & 0xff);
+          }
+        }
+        return valH;
+      }
+      if (op === 3 || op === 4) { // utf8_at / utf8_len(off=a)
+        const b = v instanceof Uint8Array ? v : typeof v === "string" ? textEncoder.encode(v) : Array.isArray(v) ? Uint8Array.from(v, (x) => Number(x) & 0xff) : null;
+        if (!b || a < 0 || a >= b.length) return op === 3 ? -1 : 0;
+        const b0 = b[a];
+        if (b0 < 0x80) return op === 3 ? b0 : 1;
+        if ((b0 & 0xe0) === 0xc0 && a + 1 < b.length && (b[a + 1] & 0xc0) === 0x80) {
+          const cp = ((b0 & 0x1f) << 6) | (b[a + 1] & 0x3f);
+          if (cp >= 0x80) return op === 3 ? cp : 2;
+        }
+        if ((b0 & 0xf0) === 0xe0 && a + 2 < b.length && (b[a + 1] & 0xc0) === 0x80 && (b[a + 2] & 0xc0) === 0x80) {
+          const cp = ((b0 & 0x0f) << 12) | ((b[a + 1] & 0x3f) << 6) | (b[a + 2] & 0x3f);
+          if (cp >= 0x800 && !(cp >= 0xd800 && cp <= 0xdfff)) return op === 3 ? cp : 3;
+        }
+        if ((b0 & 0xf8) === 0xf0 && a + 3 < b.length && (b[a + 1] & 0xc0) === 0x80 && (b[a + 2] & 0xc0) === 0x80 && (b[a + 3] & 0xc0) === 0x80) {
+          const cp = ((b0 & 0x07) << 18) | ((b[a + 1] & 0x3f) << 12) | ((b[a + 2] & 0x3f) << 6) | (b[a + 3] & 0x3f);
+          if (cp >= 0x10000 && cp <= 0x10ffff) return op === 3 ? cp : 4;
+        }
+        return op === 3 ? 0xfffd : 1;
+      }
+      if (op === 5) { // resize(newLen=a)
+        const target = a < 0 ? 0 : a;
+        if (Array.isArray(v)) {
+          if (target < v.length) v.length = target;
+          else while (v.length < target) v.push(0);
+        }
+        return valH;
+      }
+      return valH;
     },
     rec_new: () => alloc({}),
     rec_set: (recH: number, kPtr: number, kLen: number, valH: number) => {
@@ -2178,7 +2251,7 @@ function createRuntime(
           pat.includes("/") ? globMatch(pat, execCmd) : (execCmd === pat || execBase === pat || globMatch(pat, execBase)),
         );
         if (!allowed) {
-          throw new Error(`Capability denied: shell command '${execCmd}' blocked by 'with { sh: sh.allow(...) }'`);
+          throw new Error(`Capability denied: shell command '${execCmd}' blocked by 'under caps(sh: sh.allow(...))'`);
         }
       }
 
@@ -2628,7 +2701,7 @@ function createRuntime(
         const attWeb = options.capAttenuation?.webAllow;
         if (attWeb !== undefined) {
           if (!attWeb.some((pat) => globMatch(pat, urlStr))) {
-            throw new Error(`Capability denied: URL '${urlStr}' blocked by 'with { web: web.allow(...) }'`);
+            throw new Error(`Capability denied: URL '${urlStr}' blocked by 'under caps(web: web.allow(...))'`);
           }
         }
         if (webAllowedHosts === null) return;
@@ -2717,7 +2790,7 @@ function createRuntime(
               code: -1,
               exitCode: -1,
               stdout: "",
-              stderr: `Capability denied: shell command '${bin}' blocked by 'with { sh: sh.allow(...) }'`,
+              stderr: `Capability denied: shell command '${bin}' blocked by 'under caps(sh: sh.allow(...))'`,
               reason: "denied",
             };
           }
@@ -3991,7 +4064,7 @@ function createRuntime(
       "method.append": "use .extend(bytes) on bytes.builder() or [...list, item] on lists",
       "method.concat": "use .extend(bytes) on bytes.builder() or [...a, ...b] on lists",
       "method.toString": "use .str() on bytes or str(val)",
-      "method.push": "use xs = [...xs, item]",
+      "method.push": "use xs.push(item) or xs = [...xs, item]",
       "method.filter": "use pipe: xs |> where(.cond)",
       "method.map": "use pipe: xs |> map(fn(.))",
       "method.sort": "use pipe: xs |> sort(.key) or sort(xs)",

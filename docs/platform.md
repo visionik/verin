@@ -35,12 +35,12 @@ edge Telemetry = { cap: 32, overflow: "drop_oldest" }
 flow ReleaseSystem {
   supervise { strategy: oneForOne, maxRestarts: 3, window: 5m, onEscalate: halt }
 
-  ci       = TestRunner()     with { sh: sh.allow(["npm"]), fs: fs.readonly("src/**") }
+  ci       = TestRunner()     under caps(sh: sh.allow(["npm"]), fs: fs.readonly("src/**"))
   reviewer = HumanReview()
-  deployer = ProdDeploy()     with { web: web.allow(["https://deploy.acme.dev/**"]) }
+  deployer = ProdDeploy()     under caps(web: web.allow(["https://deploy.acme.dev/**"]))
   rollback = RollbackHandler()
   monitor  = HealthMonitor()
-  slack    = SlackNotifier()  with { web: web.allow(["https://hooks.slack.com/**"]) }
+  slack    = SlackNotifier()  under caps(web: web.allow(["https://hooks.slack.com/**"]))
   watchdog = BudgetGuard()
 
   ci.artifact      feeds       deployer.build   : FastPipe
@@ -55,7 +55,7 @@ flow ReleaseSystem {
 
 > **Syntax notes:**
 > - **Edge precedence:** A wire may specify both `: EdgeType` and `under Policy` (in either order). Named `: EdgeType` supplies base defaults (`cap`/`buffer`, `overflow`), and `under Policy` overrides individual fields on top.
-> - **Per-node `with { ... }` attenuation:** Monotonically narrows node capabilities (`sh.allow([...])`, `fs.readonly(...)`, `fs.allow(...)`, `web.allow([...])`, `net.listen(...)`) and never widens ambient `use` grants.
+> - **Per-node `under caps(...)` / `under <Policy>` attenuation:** Monotonically narrows node capabilities (`sh.allow([...])`, `fs.readonly(...)`, `fs.allow(...)`, `web.allow([...])`, `net.listen(...)`) and never widens ambient `use` grants.
 > - **Replicas:** Nodes accept integer counts (`Worker() * 8`) or dynamic core count (`Worker() * auto`, overridable via `VERIN_WORKERS`).
 > - **Supervision:** Use graph-level `supervise { strategy: oneForOne | oneForAll | restForOne, maxRestarts: N, window: 5m, onEscalate: halt | alert | drain }` (inline `{ restart: ... }` on a `supervises` wire is not parsed).
 

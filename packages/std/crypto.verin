@@ -99,38 +99,38 @@ export pure fn sha256Bytes(input: any): bytes {
         w0 = w1; w1 = w2; w2 = w3; w3 = wn
       }
 
-      // 64 rounds (8x unrolled) on native 32-bit GPRs with single-cycle rotr/wrap.add
+      // 64 rounds (8x unrolled) on native 32-bit GPRs with single-cycle rotr and +%
       a: u32 = h0; b: u32 = h1; c: u32 = h2; d: u32 = h3
       e: u32 = h4; f: u32 = h5; g: u32 = h6; h: u32 = h7
       t1: u32 = 0
       for rg in 0..8 {
-        r = rg.shl(3)
-        t1 = h.wrap.add(e.rotr(6).xor(e.rotr(11)).xor(e.rotr(25))).wrap.add(f.xor(g).and(e).xor(g)).wrap.add(wk[r])
-        d = d.wrap.add(t1); h = t1.wrap.add(a.rotr(2).xor(a.rotr(13)).xor(a.rotr(22))).wrap.add(a.and(b).or(c.and(a.or(b))))
+        r = rg << 3
+        t1 = h +% (e.rotr(6) ^ e.rotr(11) ^ e.rotr(25)) +% (((f ^ g) & e) ^ g) +% wk[r]
+        d = d +% t1; h = t1 +% (a.rotr(2) ^ a.rotr(13) ^ a.rotr(22)) +% ((a & b) | (c & (a | b)))
 
-        t1 = g.wrap.add(d.rotr(6).xor(d.rotr(11)).xor(d.rotr(25))).wrap.add(e.xor(f).and(d).xor(f)).wrap.add(wk[r + 1])
-        c = c.wrap.add(t1); g = t1.wrap.add(h.rotr(2).xor(h.rotr(13)).xor(h.rotr(22))).wrap.add(h.and(a).or(b.and(h.or(a))))
+        t1 = g +% (d.rotr(6) ^ d.rotr(11) ^ d.rotr(25)) +% (((e ^ f) & d) ^ f) +% wk[r + 1]
+        c = c +% t1; g = t1 +% (h.rotr(2) ^ h.rotr(13) ^ h.rotr(22)) +% ((h & a) | (b & (h | a)))
 
-        t1 = f.wrap.add(c.rotr(6).xor(c.rotr(11)).xor(c.rotr(25))).wrap.add(d.xor(e).and(c).xor(e)).wrap.add(wk[r + 2])
-        b = b.wrap.add(t1); f = t1.wrap.add(g.rotr(2).xor(g.rotr(13)).xor(g.rotr(22))).wrap.add(g.and(h).or(a.and(g.or(h))))
+        t1 = f +% (c.rotr(6) ^ c.rotr(11) ^ c.rotr(25)) +% (((d ^ e) & c) ^ e) +% wk[r + 2]
+        b = b +% t1; f = t1 +% (g.rotr(2) ^ g.rotr(13) ^ g.rotr(22)) +% ((g & h) | (a & (g | h)))
 
-        t1 = e.wrap.add(b.rotr(6).xor(b.rotr(11)).xor(b.rotr(25))).wrap.add(c.xor(d).and(b).xor(d)).wrap.add(wk[r + 3])
-        a = a.wrap.add(t1); e = t1.wrap.add(f.rotr(2).xor(f.rotr(13)).xor(f.rotr(22))).wrap.add(f.and(g).or(h.and(f.or(g))))
+        t1 = e +% (b.rotr(6) ^ b.rotr(11) ^ b.rotr(25)) +% (((c ^ d) & b) ^ d) +% wk[r + 3]
+        a = a +% t1; e = t1 +% (f.rotr(2) ^ f.rotr(13) ^ f.rotr(22)) +% ((f & g) | (h & (f | g)))
 
-        t1 = d.wrap.add(a.rotr(6).xor(a.rotr(11)).xor(a.rotr(25))).wrap.add(b.xor(c).and(a).xor(c)).wrap.add(wk[r + 4])
-        h = h.wrap.add(t1); d = t1.wrap.add(e.rotr(2).xor(e.rotr(13)).xor(e.rotr(22))).wrap.add(e.and(f).or(g.and(e.or(f))))
+        t1 = d +% (a.rotr(6) ^ a.rotr(11) ^ a.rotr(25)) +% (((b ^ c) & a) ^ c) +% wk[r + 4]
+        h = h +% t1; d = t1 +% (e.rotr(2) ^ e.rotr(13) ^ e.rotr(22)) +% ((e & f) | (g & (e | f)))
 
-        t1 = c.wrap.add(h.rotr(6).xor(h.rotr(11)).xor(h.rotr(25))).wrap.add(a.xor(b).and(h).xor(b)).wrap.add(wk[r + 5])
-        g = g.wrap.add(t1); c = t1.wrap.add(d.rotr(2).xor(d.rotr(13)).xor(d.rotr(22))).wrap.add(d.and(e).or(f.and(d.or(e))))
+        t1 = c +% (h.rotr(6) ^ h.rotr(11) ^ h.rotr(25)) +% (((a ^ b) & h) ^ b) +% wk[r + 5]
+        g = g +% t1; c = t1 +% (d.rotr(2) ^ d.rotr(13) ^ d.rotr(22)) +% ((d & e) | (f & (d | e)))
 
-        t1 = b.wrap.add(g.rotr(6).xor(g.rotr(11)).xor(g.rotr(25))).wrap.add(h.xor(a).and(g).xor(a)).wrap.add(wk[r + 6])
-        f = f.wrap.add(t1); b = t1.wrap.add(c.rotr(2).xor(c.rotr(13)).xor(c.rotr(22))).wrap.add(c.and(d).or(e.and(c.or(d))))
+        t1 = b +% (g.rotr(6) ^ g.rotr(11) ^ g.rotr(25)) +% (((h ^ a) & g) ^ a) +% wk[r + 6]
+        f = f +% t1; b = t1 +% (c.rotr(2) ^ c.rotr(13) ^ c.rotr(22)) +% ((c & d) | (e & (c | d)))
 
-        t1 = a.wrap.add(f.rotr(6).xor(f.rotr(11)).xor(f.rotr(25))).wrap.add(g.xor(h).and(f).xor(h)).wrap.add(wk[r + 7])
-        e = e.wrap.add(t1); a = t1.wrap.add(b.rotr(2).xor(b.rotr(13)).xor(b.rotr(22))).wrap.add(b.and(c).or(d.and(b.or(c))))
+        t1 = a +% (f.rotr(6) ^ f.rotr(11) ^ f.rotr(25)) +% (((g ^ h) & f) ^ h) +% wk[r + 7]
+        e = e +% t1; a = t1 +% (b.rotr(2) ^ b.rotr(13) ^ b.rotr(22)) +% ((b & c) | (d & (b | c)))
       }
-      h0 = h0.wrap.add(a); h1 = h1.wrap.add(b); h2 = h2.wrap.add(c); h3 = h3.wrap.add(d)
-      h4 = h4.wrap.add(e); h5 = h5.wrap.add(f); h6 = h6.wrap.add(g); h7 = h7.wrap.add(h)
+      h0 = h0 +% a; h1 = h1 +% b; h2 = h2 +% c; h3 = h3 +% d
+      h4 = h4 +% e; h5 = h5 +% f; h6 = h6 +% g; h7 = h7 +% h
       off += 64
     }
   }

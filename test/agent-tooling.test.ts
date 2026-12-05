@@ -35,7 +35,7 @@ interface {
   }
 
   /// Validated store record.
-  struct Store {
+  object Store {
     readonly taxRate: float = 0.08
     private secretKey: int = 42
     basePrice: int
@@ -47,7 +47,7 @@ interface {
     fn set.price(var self, price: int)
   }
 
-  struct PromoStore(Store) {
+  object PromoStore(Store) {
     discount: int = 0
     pure fn get.cost(self, qty: int): int
   }
@@ -73,13 +73,13 @@ impl {
   assert.ok(summary.includes("/// Retail store pricing unit."));
   assert.ok(summary.includes("const DEFAULT_TAX: float"));
   assert.ok(summary.includes("enum Tier { Basic, Pro }"));
-  assert.ok(summary.includes("struct Store {"));
+  assert.ok(summary.includes("object Store {"));
   assert.ok(summary.includes("  readonly taxRate: float = ..."));
   assert.ok(summary.includes("  private secretKey: int = ..."));
   assert.ok(summary.includes("  invariant (1)"));
   assert.ok(summary.includes("  pure fn new(taxRate: float, basePrice: int): Store"));
   assert.ok(summary.includes("  fn set.price(var self, price: int)"));
-  assert.ok(summary.includes("struct PromoStore(Store) {"));
+  assert.ok(summary.includes("object PromoStore(Store) {"));
   assert.ok(summary.includes("pure fn calc.bulk(price: int, qty: int): int"));
   // Must NOT leak private impl details or bodies!
   assert.ok(!summary.includes("HIDDEN_SECRET_CONST"));
@@ -179,7 +179,7 @@ test("3. autoFixVerin & verin check --fix generate missing deferred impl { ... }
 unit calc
 
 interface {
-  struct Counter {
+  object Counter {
     v: int = 0
     pure fn get(self): int
     fn reset(var self)

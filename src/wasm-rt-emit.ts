@@ -11,7 +11,7 @@ import type { CheckedProgram } from "./checker.ts";
 import { buildIr, collectFullOverwriteU8Locals, collectNonEscapingOwnedU8Locals, collectReadOnlyBytesViewLocals, inferBlockLocalTypes, isExprNumericWith, type IrFieldSlot, type IrModule } from "./ir.ts";
 import { defaultWasmTarget, lowerTargetMatchesInProgram, lowerTargetMatchesInStates, type CompileTarget } from "./target.ts";
 import type { ExecutionMode, FuelMeteringMode } from "./wasm-emit.ts";
-import type { WasmRtBuildResult, WasmRtModuleMeta } from "./wasm-rt.ts";
+import { collectEventArities, collectExposedBuffers, type WasmRtBuildResult, type WasmRtModuleMeta } from "./wasm-rt.ts";
 import { emitWatToWasm, parseAndValidateWat, type WatValType } from "./wat.ts";
 import {
   ALL_SIMD_TYPES,
@@ -204,6 +204,7 @@ const BIN_OP_CODES: Record<string, number> = {
 
 const ENDIAN_MODES: Record<string, number> = {
   u16be: 0, u16le: 1, u32be: 2, u32le: 3, u64be: 4, u64le: 5, u24be: 6, u24le: 7,
+  i16be: 8, i16le: 9, i32be: 10, i32le: 11,
 };
 
 const BIT_METHODS = new Set([
@@ -1323,7 +1324,7 @@ class WasmFnEmitter {
   private static readonly METHOD_BITWISE_BIN = new Set(["and", "or", "xor", "band", "bor", "bxor", "shl", "shr", "rotl", "rotr"]);
   private static readonly METHOD_BITWISE_UN = new Set(["not", "bnot", "popcnt", "clz", "ctz", "bswap"]);
   private static readonly METHOD_SUB_NS = new Set([
-    "trim", "strip", "parse", "find", "is", "eq", "push", "write", "read", "take", "skip", "peek", "next",
+    "trim", "strip", "parse", "find", "is", "eq", "push", "write", "read", "as", "take", "skip", "peek", "next",
     "hex", "base64", "url", "utf8", "uri", "heap", "bit", "wrap", "clamp",
     "while", "until", "u64", "first", "has", "starts", "ends", "and", "shr",
   ]);
@@ -1820,6 +1821,14 @@ class WasmFnEmitter {
     this.localNumArrays.clear();
     this.localBytesLits.clear();
     this.localSoaType.clear();
+    for (const v of this.ir.checked.program.vars) {
+      if (v.init.kind === "typed_array" && v.init.soa && this.structs.has(v.init.elemType)) {
+        this.localSoaType.set(v.name, v.init.elemType);
+      } else if (v.typeName?.startsWith("soa ")) {
+        const stName = v.typeName.slice(4).replace(/\[\]$/, "").trim();
+        if (this.structs.has(stName)) this.localSoaType.set(v.name, stName);
+      }
+    }
     this.localCursors.clear();
     this.numericLocalNames.clear();
     this.hoistedLoopTbufs.clear();
@@ -1931,7 +1940,7 @@ class WasmFnEmitter {
     // Cycle 62: Scan SIMD buffer usage & prove non-resizing so bytes/T[] params & single-assign locals hoist dp+len once!
     const simdBufUsed = new Set<string>();
     const tbufMaybeResized = new Set<string>();
-    const TBUF_RESIZE_METHODS = new Set(["push", "pop", "extend", "consume", "clear", "resize", "append", "shift", "splice"]);
+    const TBUF_RESIZE_METHODS = new Set(["push", "pop", "extend", "consume", "clear", "resize", "align", "append", "shift", "splice"]);
     const userFnResizeCache = new Map<string, boolean>();
     const fnMayResizeAnyBuf = (fnName: string, seen = new Set<string>()): boolean => {
       const hit = userFnResizeCache.get(fnName);
@@ -3928,13 +3937,14 @@ class WasmFnEmitter {
         this.emitStrByteI32(obj, expr.args[0]);
         return 1;
       }
-      if ((p === "u32le" || p === "u16le" || p === "u32be" || p === "u16be") && expr.args.length === 1 && !(obj.kind === "prop" && obj.prop === "push")) {
+      if ((p === "u32le" || p === "u16le" || p === "u32be" || p === "u16be") && expr.args.length === 1 && !(obj.kind === "prop" && (obj.prop === "push" || obj.prop === "write"))) {
+        const targetObj = obj.kind === "prop" && obj.prop === "as" ? obj.object : obj;
         const bytes = p === "u32le" || p === "u32be" ? 4 : 2;
         const blit =
-          obj.kind === "bytes_lit"
-            ? this.pool.internSsBytesInfo(obj.hex)
-            : obj.kind === "ident"
-              ? this.localBytesLits.get(obj.name)
+          targetObj.kind === "bytes_lit"
+            ? this.pool.internSsBytesInfo(targetObj.hex)
+            : targetObj.kind === "ident"
+              ? this.localBytesLits.get(targetObj.name)
               : undefined;
         if (blit) {
           if (blit.byteLen < bytes) { this.i32(0); return 2; }
@@ -4003,7 +4013,7 @@ class WasmFnEmitter {
         }
         const rv = this.allocLocal(I64);
         const off = this.allocLocal(I32);
-        this.emitValExpr(obj); this.lset(rv);
+        this.emitValExpr(targetObj); this.lset(rv);
         this.emitI32Expr(expr.args[0]); this.lset(off);
         this.lget(rv); this.i64(VERIN_TAG_MASK); this.op(OP_I64_AND); this.i64(VERIN_TAG_TBUF); this.op(OP_I64_EQ);
         this.enterIf(I32);
@@ -4222,7 +4232,18 @@ class WasmFnEmitter {
         }
         if (p === "pow" && expr.args.length === 2) { this.emitF64Expr(expr.args[0]); this.emitF64Expr(expr.args[1]); this.callImp("pow", [F64, F64], [F64]); return true; }
       }
-      if (p in ENDIAN_MODES && expr.args.length === 1 && !(obj.kind === "prop" && obj.prop === "push")) {
+      if (obj.kind === "prop" && obj.prop === "as" && p in ENDIAN_MODES && expr.args.length === 1) {
+        this.emitValExpr(obj.object); this.i32(ENDIAN_MODES[p]); this.emitI32Expr(expr.args[0]);
+        this.callImp("verin_bytes_read_endian", [I64, I32, I32], [F64]);
+        return true;
+      }
+      if (obj.kind === "prop" && obj.prop === "utf8" && (p === "at" || p === "len") && expr.args.length === 1) {
+        this.emitValExpr(obj.object); this.emitI32Expr(expr.args[0]);
+        this.callImp(p === "at" ? "verin_bytes_utf8_at" : "verin_bytes_utf8_len", [I64, I32], [I32]);
+        this.op(OP_F64_CONVERT_I32_S);
+        return true;
+      }
+      if (p in ENDIAN_MODES && expr.args.length === 1 && !(obj.kind === "prop" && (obj.prop === "push" || obj.prop === "write"))) {
         this.emitValExpr(obj); this.i32(ENDIAN_MODES[p]); this.emitI32Expr(expr.args[0]);
         this.callImp("verin_bytes_read_endian", [I64, I32, I32], [F64]);
         return true;
@@ -4471,7 +4492,8 @@ class WasmFnEmitter {
         this.callImp("verin_get_prop_sstr", [I32, I64, I32], [I64]);
         return;
       }
-      case "list": {
+      case "list":
+      case "tuple": {
         this.emitArgsList(expr.items);
         return;
       }
@@ -5018,9 +5040,9 @@ class WasmFnEmitter {
       if (
         recv.kind === "ident" &&
         !this.locals.has(recv.name) &&
-        (mName === "set" || mName === "del" || mName === "delete" || mName === "evict" || mName === "clear" || mName === "push" || mName === "pop" ||
+        (mName === "set" || mName === "del" || mName === "delete" || mName === "evict" || mName === "clear" || mName === "resize" || mName === "align" || mName === "push" || mName === "pop" ||
           mName === "swap" || mName === "fill" || mName === "extend" || mName === "append" || mName === "consume" || mName === "heap.push" || mName === "heap.pop" ||
-          mName.startsWith("push.") || mName === "bit.set" || mName === "bit.clear")
+          mName.startsWith("push.") || mName.startsWith("write.") || mName === "bit.set" || mName === "bit.clear")
       ) {
         const df = this.lookupDurableField(recv.name);
         if (df && df.irType === "val") {
@@ -5374,6 +5396,51 @@ class WasmFnEmitter {
         this.pushM(); this.emitValExpr(recv); this.emitF64Expr(expr.args[0]);
         this.callImp("verin_str_builder_push_int", [I32, I64, F64], [I64]); return;
       }
+      if (mName.startsWith("as.") && mName.slice(3) in ENDIAN_MODES && expr.args.length === 1) {
+        this.emitValExpr(recv); this.i32(ENDIAN_MODES[mName.slice(3)]); this.emitI32Expr(expr.args[0]);
+        this.callImp("verin_bytes_read_endian", [I64, I32, I32], [F64]);
+        this.op(OP_I64_REINTERPRET_F64); return;
+      }
+      if (mName.startsWith("write.") && mName.slice(6) in ENDIAN_MODES && expr.args.length === 2) {
+        this.pushM(); this.emitValExpr(recv); this.i32(ENDIAN_MODES[mName.slice(6)]); this.emitI32Expr(expr.args[0]); this.emitF64Expr(expr.args[1]);
+        this.callImp("verin_tbuf_write_endian", [I32, I64, I32, I32, F64], [I64]); return;
+      }
+      if (mName === "utf8.at" && expr.args.length === 1) {
+        this.emitValExpr(recv); this.emitI32Expr(expr.args[0]);
+        this.callImp("verin_bytes_utf8_at", [I64, I32], [I32]);
+        this.op(OP_F64_CONVERT_I32_S, OP_I64_REINTERPRET_F64); return;
+      }
+      if (mName === "utf8.len" && expr.args.length === 1) {
+        this.emitValExpr(recv); this.emitI32Expr(expr.args[0]);
+        this.callImp("verin_bytes_utf8_len", [I64, I32], [I32]);
+        this.op(OP_F64_CONVERT_I32_S, OP_I64_REINTERPRET_F64); return;
+      }
+      if (mName === "align" && (expr.args.length === 1 || expr.args.length === 2)) {
+        this.pushM(); this.emitValExpr(recv); this.emitI32Expr(expr.args[0]);
+        if (expr.args.length === 2) this.emitI32Expr(expr.args[1]); else this.i32(0);
+        this.callImp("verin_tbuf_align", [I32, I64, I32, I32], [I64]); return;
+      }
+      if (mName === "resize" && expr.args.length === 1) {
+        if (recv.kind === "ident" && this.localSoaType.has(recv.name)) {
+          const st = this.structs.get(this.localSoaType.get(recv.name)!)!;
+          const soaV = this.allocLocal(I64);
+          const soaP = this.allocLocal(I32);
+          const nL = this.allocLocal(I32);
+          this.emitValExpr(recv); this.ltee(soaV); this.op(OP_I32_WRAP_I64); this.lset(soaP);
+          this.emitI32Expr(expr.args[0]); this.lset(nL);
+          for (const f of st.fields) {
+            this.pushM();
+            this.lget(soaP); this.i64Load(16 + f.idx * 8);
+            this.lget(nL);
+            this.callImp("verin_tbuf_resize", [I32, I64, I32], [I64]);
+            this.op(OP_DROP);
+          }
+          this.lget(soaV);
+          return;
+        }
+        this.pushM(); this.emitValExpr(recv); this.emitI32Expr(expr.args[0]);
+        this.callImp("verin_tbuf_resize", [I32, I64, I32], [I64]); return;
+      }
       if (mName.startsWith("push.") && mName.slice(5) in ENDIAN_MODES && expr.args.length === 1) {
         this.pushM(); this.emitValExpr(recv); this.i32(ENDIAN_MODES[mName.slice(5)]); this.emitF64Expr(expr.args[0]);
         this.callImp("verin_tbuf_push_endian", [I32, I64, I32, F64], [I64]); return;
@@ -5398,8 +5465,23 @@ class WasmFnEmitter {
         this.callImp("verin_tbuf_consume", [I32, I64, I32], [I64]); return;
       }
       if (mName === "clear" && expr.args.length === 0) {
-        this.pushM(); this.emitValExpr(recv); this.i32(0x7fffffff);
-        this.callImp("verin_tbuf_consume", [I32, I64, I32], [I64]); return;
+        if (recv.kind === "ident" && this.localSoaType.has(recv.name)) {
+          const st = this.structs.get(this.localSoaType.get(recv.name)!)!;
+          const soaV = this.allocLocal(I64);
+          const soaP = this.allocLocal(I32);
+          this.emitValExpr(recv); this.ltee(soaV); this.op(OP_I32_WRAP_I64); this.lset(soaP);
+          for (const f of st.fields) {
+            this.pushM();
+            this.lget(soaP); this.i64Load(16 + f.idx * 8);
+            this.i32(0);
+            this.callImp("verin_tbuf_resize", [I32, I64, I32], [I64]);
+            this.op(OP_DROP);
+          }
+          this.lget(soaV);
+          return;
+        }
+        this.pushM(); this.emitValExpr(recv); this.i32(0);
+        this.callImp("verin_tbuf_resize", [I32, I64, I32], [I64]); return;
       }
       if (mName === "has.bit" && expr.args.length === 1) {
         const c = this.allocLocal(I32);
@@ -7838,6 +7920,59 @@ class WasmFnEmitter {
                 }
                 if (stmt.body.length !== 1) return;
                 const b0 = stmt.body[0]!;
+                // Pattern 0b (#43): Purity-checked WebAssembly v128 bitset loop (`dst[i] = a[i] | b[i]` / `&` / `^`) on integer typed arrays!
+                if (
+                  b0.kind === "index_assign" &&
+                  b0.op === "=" &&
+                  b0.index.kind === "ident" &&
+                  b0.index.name === stmt.iterVar &&
+                  b0.value.kind === "binary" &&
+                  (b0.value.op === "|" || b0.value.op === "&" || b0.value.op === "^")
+                ) {
+                  const dk = resolveArrKey(b0.target);
+                  const dht = dk ? this.hoistedLoopTbufs.get(dk) : undefined;
+                  const ma = matchUnit(b0.value.left);
+                  const mb = matchUnit(b0.value.right);
+                  const intShifts: Record<string, number> = { u8: 0, i8: 0, u16: 1, i16: 1, u32: 2, i32: 2, u64: 3, i64: 3 };
+                  const sh = dht ? intShifts[dht.elemType] : undefined;
+                  if (dht && dht.stride === 1 && sh !== undefined && ma && mb && ma.elemType === dht.elemType && mb.elemType === dht.elemType) {
+                    const simdOp = b0.value.op === "&" ? 0x4e : b0.value.op === "|" ? 0x50 : 0x51;
+                    const step = 32 >> sh;
+                    const ee = makeEndExcl();
+                    const pD = this.allocLocal(I32);
+                    const pA = this.allocLocal(I32);
+                    const pB = this.allocLocal(I32);
+                    const nBytes = this.allocLocal(I32);
+                    this.lget(ee); this.lget(idx); this.op(OP_I32_SUB); this.i32(sh); this.op(OP_I32_SHL); this.lset(nBytes);
+                    this.lget(dht.dpLocal); this.lget(idx); this.i32(sh); this.op(OP_I32_SHL, OP_I32_ADD); this.lset(pD);
+                    this.lget(ma.dpLocal); this.lget(idx); this.i32(sh); this.op(OP_I32_SHL, OP_I32_ADD); this.lset(pA);
+                    this.lget(mb.dpLocal); this.lget(idx); this.i32(sh); this.op(OP_I32_SHL, OP_I32_ADD); this.lset(pB);
+                    // Guard against partial slice overlap: allow identical base pointers or disjoint ranges.
+                    const emitSafePair = (pX: number) => {
+                      this.lget(pD); this.lget(pX); this.op(OP_I32_EQ);
+                      this.lget(pD); this.lget(nBytes); this.op(OP_I32_ADD); this.lget(pX); this.op(OP_I32_LE_U); this.op(OP_I32_OR);
+                      this.lget(pX); this.lget(nBytes); this.op(OP_I32_ADD); this.lget(pD); this.op(OP_I32_LE_U); this.op(OP_I32_OR);
+                    };
+                    this.lget(nBytes); this.i32(32); this.op(OP_I32_GE_S);
+                    emitSafePair(pA); this.op(OP_I32_AND);
+                    emitSafePair(pB); this.op(OP_I32_AND);
+                    this.enterIf(VOID);
+                    this.enterLoop(VOID);
+                    this.lget(idx); this.i32(step); this.op(OP_I32_ADD); this.lget(ee); this.op(OP_I32_LE_S);
+                    this.enterIf(VOID);
+                    this.lget(pD); this.lget(pA); this.v128Load(0); this.lget(pB); this.v128Load(0); this.simd(simdOp); this.v128Store(0);
+                    this.lget(pD); this.lget(pA); this.v128Load(16); this.lget(pB); this.v128Load(16); this.simd(simdOp); this.v128Store(16);
+                    this.lget(pD); this.i32(32); this.op(OP_I32_ADD); this.lset(pD);
+                    this.lget(pA); this.i32(32); this.op(OP_I32_ADD); this.lset(pA);
+                    this.lget(pB); this.i32(32); this.op(OP_I32_ADD); this.lset(pB);
+                    this.lget(idx); this.i32(step); this.op(OP_I32_ADD); this.lset(idx);
+                    this.br(1);
+                    this.endBlock();
+                    this.endBlock();
+                    this.endBlock();
+                    return;
+                  }
+                }
                 // Pattern 1: Assign reductions (`s = s + ...` / `s += ...`)
                 if (b0.kind === "assign") {
                   const loc = this.locals.get(b0.name);
@@ -9811,6 +9946,103 @@ export function emitWasmRt(checked: CheckedProgram, options: EmitWasmRtOptions =
     defEmitters[info.defIdx] = b;
   }
 
+  // Direct exported functions (`export fn` & stateless `unit` `interface` `fn`, #46)
+  const exportedFnDefs: Array<{
+    name: string;
+    exportName: string;
+    defIdx: number;
+    paramKinds: Array<"f64" | "bool" | "val">;
+    minArity: number;
+    retKind: "f64" | "bool" | "val";
+  }> = [];
+  for (const fn of checked.program.fns) {
+    if (!fn.isExported || fn.typeParams?.length || fn.methodOf) continue;
+    const uInfo = userFns.get(fn.name);
+    if (!uInfo) continue;
+    const pKinds = uInfo.paramAbis.map((a) => (a === "f64" || a === "i64" ? "f64" : a === "bool" ? "bool" : "val")) as Array<"f64" | "bool" | "val">;
+    const rKind: "f64" | "bool" | "val" = uInfo.retAbi === "f64" || uInfo.retAbi === "i64" ? "f64" : uInfo.retAbi === "bool" ? "bool" : "val";
+    const defIdx = defEmitters.length;
+    const pTypes = [I32, ...pKinds.map(abiToWasm)];
+    const rType = abiToWasm(rKind);
+    defTypeIds[defIdx] = tbl.getType(pTypes, [rType]);
+    const b = makeEmitter(pTypes.length, true, rKind);
+    b.bindLocals(
+      fn.params.map((p, idx) => ({ name: p.name, slot: idx + 1, abi: pKinds[idx], typeName: p.typeName })),
+      fn.body,
+    );
+    const retSlot = b.allocLocal(rType);
+    if (rKind === "f64") { b.f64(0); b.lset(retSlot); }
+    else if (rKind === "bool") { b.i32(0); b.lset(retSlot); }
+    else { b.i64(VERIN_NULL); b.lset(retSlot); }
+    for (let i = 0; i < fn.body.length; i++) {
+      const st = fn.body[i];
+      if (i === fn.body.length - 1 && st.kind === "expr") {
+        if (rKind === "f64") b.emitF64Expr(st.expr);
+        else if (rKind === "bool") b.emitBoolExpr(st.expr);
+        else b.emitValExpr(st.expr);
+        b.lset(retSlot);
+      } else {
+        b.emitStmt(st);
+      }
+    }
+    b.lget(retSlot);
+    defEmitters[defIdx] = b;
+    exportedFnDefs.push({
+      name: fn.name,
+      exportName: `verin_export_${sanitizeSym(fn.name)}`,
+      defIdx,
+      paramKinds: pKinds,
+      minArity: fn.params.filter((p) => p.defaultExpr === undefined).length,
+      retKind: rKind,
+    });
+  }
+
+  // Zero-copy buffer pointer & length accessors for module-level typed arrays & `soa Struct[]` (#44)
+  const exposedBuffers = collectExposedBuffers(checked);
+  const bufferExports: Array<{ name: string; defIdx: number }> = [];
+  const rootFieldByName = new Map(ir.fields.filter((f) => f.scope === "root").map((f) => [f.name, f]));
+  for (const bm of exposedBuffers) {
+    const rf = rootFieldByName.get(bm.name);
+    if (!rf) continue;
+    const fieldOff = HDR_SIZE + (rf.structFieldIdx - 1) * 8;
+    if (bm.kind === "typed_array" && bm.ptrExport) {
+      // ptr(mPtr) -> i32: tb = i32.wrap_i64(load64(mPtr + fieldOff)); return load32(tb + 20)
+      const ptrDef = defEmitters.length;
+      defTypeIds[ptrDef] = tbl.getType([I32], [I32]);
+      const pb = makeEmitter(1, true, "val");
+      pb.lget(0); pb.i64Load(fieldOff); pb.op(OP_I32_WRAP_I64); pb.i32Load(20);
+      defEmitters[ptrDef] = pb;
+      bufferExports.push({ name: bm.ptrExport, defIdx: ptrDef });
+      // len(mPtr) -> i32: return load32(tb + 4)
+      const lenDef = defEmitters.length;
+      defTypeIds[lenDef] = tbl.getType([I32], [I32]);
+      const lb = makeEmitter(1, true, "val");
+      lb.lget(0); lb.i64Load(fieldOff); lb.op(OP_I32_WRAP_I64); lb.i32Load(4);
+      defEmitters[lenDef] = lb;
+      bufferExports.push({ name: bm.lenExport, defIdx: lenDef });
+    } else if (bm.kind === "soa" && bm.fields && bm.structName) {
+      const stInfo = structs.get(bm.structName);
+      if (!stInfo) continue;
+      // len(mPtr) -> i32: col0 = load64(soaPtr + 16); return load32(i32.wrap(col0) + 4)
+      const lenDef = defEmitters.length;
+      defTypeIds[lenDef] = tbl.getType([I32], [I32]);
+      const lb = makeEmitter(1, true, "val");
+      lb.lget(0); lb.i64Load(fieldOff); lb.op(OP_I32_WRAP_I64); lb.i64Load(16); lb.op(OP_I32_WRAP_I64); lb.i32Load(4);
+      defEmitters[lenDef] = lb;
+      bufferExports.push({ name: bm.lenExport, defIdx: lenDef });
+      for (const f of bm.fields) {
+        const sf = stInfo.fields.find((x) => x.name === f.name);
+        if (!sf) continue;
+        const ptrDef = defEmitters.length;
+        defTypeIds[ptrDef] = tbl.getType([I32], [I32]);
+        const pb = makeEmitter(1, true, "val");
+        pb.lget(0); pb.i64Load(fieldOff); pb.op(OP_I32_WRAP_I64); pb.i64Load(16 + sf.idx * 8); pb.op(OP_I32_WRAP_I64); pb.i32Load(20);
+        defEmitters[ptrDef] = pb;
+        bufferExports.push({ name: f.ptrExport, defIdx: ptrDef });
+      }
+    }
+  }
+
   // Raw-mode direct numeric user-fn wrappers (`__fn_<p>_<r>__<name>`) matching legacy rawExports ABI
   const rawFnExports: Array<{ name: string; defIdx: number }> = [];
   if (mode === "raw") {
@@ -9890,6 +10122,16 @@ export function emitWasmRt(checked: CheckedProgram, options: EmitWasmRtOptions =
       kind: 0x00,
       idx: importCount + viewDefIdxs.get(vw.name)!.defIdx,
     })),
+    ...exportedFnDefs.map((ef) => ({
+      name: ef.exportName,
+      kind: 0x00,
+      idx: importCount + ef.defIdx,
+    })),
+    ...bufferExports.map((be) => ({
+      name: be.name,
+      kind: 0x00,
+      idx: importCount + be.defIdx,
+    })),
     ...rawFnExports.map((rf) => ({
       name: rf.name,
       kind: 0x00,
@@ -9953,9 +10195,13 @@ export function emitWasmRt(checked: CheckedProgram, options: EmitWasmRtOptions =
     ? checked.manifest.capabilities
     : checked.manifest.capabilities.filter((c) => c !== "unsafe.wasm");
 
+  const evArities = collectEventArities(checked);
   const meta: WasmRtModuleMeta = {
     states: ir.states.map((s) => ({ id: s.id, name: s.name })),
-    events: ir.events.map((e) => ({ id: e.id, name: e.name })),
+    events: ir.events.map((e) => {
+      const arities = evArities.get(e.name);
+      return arities ? { id: e.id, name: e.name, arities } : { id: e.id, name: e.name };
+    }),
     views: (checked.program.views ?? []).map((vw, id) => {
       const info = viewDefIdxs.get(vw.name)!;
       return {
@@ -9963,12 +10209,25 @@ export function emitWasmRt(checked: CheckedProgram, options: EmitWasmRtOptions =
         name: vw.name,
         exportName: `verin_view_${sanitizeSym(vw.name)}`,
         paramKinds: info.paramAbis.map((a) => (a === "f64" ? "f64" : a === "bool" ? "bool" : "val")),
+        minArity: vw.params.filter((p) => p.defaultExpr === undefined).length,
         retKind: info.retAbi,
       };
     }),
+    ...(exportedFnDefs.length > 0
+      ? {
+          exportedFns: exportedFnDefs.map((ef) => ({
+            name: ef.name,
+            exportName: ef.exportName,
+            paramKinds: ef.paramKinds,
+            minArity: ef.minArity,
+            retKind: ef.retKind,
+          })),
+        }
+      : {}),
+    ...(exposedBuffers.length > 0 ? { buffers: exposedBuffers } : {}),
     inputs: inputSetterDefs.map((s) => ({ name: s.field.name, setterName: s.name })),
     rootFields: ir.fields
-      .filter((f) => f.scope === "root")
+      .filter((f) => f.scope === "root" && !f.transient)
       .map((f) => ({ name: f.name, offset: HDR_SIZE + (f.structFieldIdx - 1) * 8, irType: f.irType })),
     capabilities: effectiveCaps,
     mode,

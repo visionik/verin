@@ -378,8 +378,9 @@ export function check(rawProgram: Program): CheckedProgram {
     let maxBytes = fr.maxBytes;
     if (fr.policyRef) {
       const resolved = policyTable.resolveRefAs(fr.policyRef, "frame");
-      if (resolved?.args.max_bytes && resolved.args.max_bytes.value.kind === "int") {
-        maxBytes = resolved.args.max_bytes.value.value;
+      const mb = resolved?.args.maxBytes ?? resolved?.args.max_bytes;
+      if (mb && mb.value.kind === "int") {
+        maxBytes = mb.value.value;
       }
     }
     symbols.defs.push({
@@ -396,8 +397,9 @@ export function check(rawProgram: Program): CheckedProgram {
     let maxBytes = gr.maxBytes;
     if (gr.policyRef) {
       const resolved = policyTable.resolveRefAs(gr.policyRef, "grammar");
-      if (resolved?.args.max_bytes && resolved.args.max_bytes.value.kind === "int") {
-        maxBytes = resolved.args.max_bytes.value.value;
+      const mb = resolved?.args.maxBytes ?? resolved?.args.max_bytes;
+      if (mb && mb.value.kind === "int") {
+        maxBytes = mb.value.value;
       }
     }
     symbols.defs.push({
@@ -1623,8 +1625,8 @@ export function check(rawProgram: Program): CheckedProgram {
   const KNOWN_BARE_BUILTINS = new Set([
     "int", "float", "num", "str", "bool", "len", "keys", "values", "entries", "type_of",
     "in", "inState", "in_state", "bytes", "Cursor", "bitset", "map", "lru", "range",
-    "ok", "fail", "err", "min", "max", "abs", "floor", "ceil", "round", "print", "log",
-    "assert", "format", "sorted", "reversed", "sum", "any", "all", "zip", "enumerate",
+    "ok", "fail", "min", "max", "abs", "floor", "ceil", "round", "log",
+    "assert", "sum", "any", "all",
     "i8", "u8", "i16", "u16", "i32", "u32", "i64", "u64", "f32", "f64",
   ]);
   const PIPE_CALLABLE_VERBS = new Set(["map", "where", "find", "count", "takeWhile", "unique", "uniq", "par", "parallel"]);
@@ -2100,13 +2102,103 @@ export function check(rawProgram: Program): CheckedProgram {
   const purity = analyzeFnPurity(effectiveProgram);
   const hostFnNames = new Set((effectiveProgram.hostFns ?? []).map((h) => h.name));
 
+  const isStatelessLib = effectiveProgram.states.length === 0;
+  const durableNonTransientVars = new Set(
+    effectiveProgram.vars.filter((v) => !v.transient).map((v) => v.name),
+  );
+  const fnDeclMap = new Map(effectiveProgram.fns.map((f) => [f.name, f]));
+  const findDurableMutationInStmts = (stmts: Stmt[], locals: Set<string>, visitedFns: Set<string>): string | null => {
+    const checkExprCall = (e: Expr | undefined): string | null => {
+      if (!e) return null;
+      if (e.kind === "call") {
+        if (e.callee.kind === "ident") {
+          const targetFn = fnDeclMap.get(e.callee.name);
+          if (targetFn && !visitedFns.has(targetFn.name)) {
+            visitedFns.add(targetFn.name);
+            const sub = findDurableMutationInStmts(targetFn.body, new Set(targetFn.params.map((p) => p.name)), visitedFns);
+            if (sub) return sub;
+          }
+        } else if (e.callee.kind === "prop") {
+          const m = e.callee.prop;
+          const mutMethods = new Set(["push", "pop", "set", "del", "delete", "clear", "resize", "align", "fill", "swap", "extend", "append", "consume"]);
+          let root: Expr = e.callee.object;
+          let isMut = mutMethods.has(m);
+          if (root.kind === "prop" && (root.prop === "push" || root.prop === "write" || root.prop === "heap" || root.prop === "bit")) {
+            isMut = true;
+            root = root.object;
+          }
+          if (isMut && root.kind === "ident" && !locals.has(root.name) && durableNonTransientVars.has(root.name)) {
+            return root.name;
+          }
+        }
+        for (const a of e.args) { const r = checkExprCall(a); if (r) return r; }
+        for (const na of e.namedArgs) { const r = checkExprCall(na.value); if (r) return r; }
+      }
+      if (e.kind === "binary") return checkExprCall(e.left) ?? checkExprCall(e.right);
+      if (e.kind === "unary" || e.kind === "try" || e.kind === "try_propagate") return checkExprCall(e.expr);
+      if (e.kind === "ternary") return checkExprCall(e.cond) ?? checkExprCall(e.thenExpr) ?? checkExprCall(e.elseExpr);
+      if (e.kind === "match") {
+        for (const a of e.arms) { const r = findDurableMutationInStmts(a.body, new Set(locals), visitedFns); if (r) return r; }
+      }
+      return null;
+    };
+    for (const s of stmts) {
+      if (s.kind === "assign") {
+        if (!locals.has(s.name) && durableNonTransientVars.has(s.name)) return s.name;
+        locals.add(s.name);
+        const r = checkExprCall(s.value); if (r) return r;
+      } else if (s.kind === "index_assign" || s.kind === "prop_assign") {
+        let cur: Expr = s.target;
+        while (cur.kind === "prop" || cur.kind === "index") cur = cur.object;
+        if (cur.kind === "ident" && !locals.has(cur.name) && durableNonTransientVars.has(cur.name)) return cur.name;
+        const r = checkExprCall(s.value); if (r) return r;
+      } else if (s.kind === "if") {
+        const r = checkExprCall(s.cond) ?? findDurableMutationInStmts(s.thenBranch, new Set(locals), visitedFns) ?? findDurableMutationInStmts(s.elseBranch, new Set(locals), visitedFns);
+        if (r) return r;
+      } else if (s.kind === "for" || s.kind === "while") {
+        const nextLocals = new Set(locals);
+        if (s.kind === "for") nextLocals.add(s.iterVar);
+        const r = findDurableMutationInStmts(s.body, nextLocals, visitedFns);
+        if (r) return r;
+      } else if (s.kind === "return") {
+        const r = checkExprCall(s.value); if (r) return r;
+      } else if (s.kind === "expr") {
+        const r = checkExprCall(s.expr); if (r) return r;
+      }
+    }
+    return null;
+  };
+
   for (const fn of effectiveProgram.fns) {
+    const isIsolatedFn = fn.name.startsWith("__std_") || (Boolean(fn.unitOwner) && fn.unitOwner !== rootUnitOwner);
+    // Stateless `unit` libraries auto-export public interface fns directly (#46)
+    if (
+      isStatelessLib &&
+      effectiveProgram.hasUnitInterface &&
+      fn.isUnitInterface &&
+      !isIsolatedFn &&
+      !fn.methodOf &&
+      !fn.typeParams?.length &&
+      !fn.name.includes(".")
+    ) {
+      fn.isExported = true;
+    }
     symbols.defs.push({
       name: fn.name,
       kind: "fn",
-      detail: `${fn.isPure ? "pure " : ""}fn ${fn.name}(${fn.params.map((p) => (p.typeName ? `${p.name}: ${p.typeName}` : p.name)).join(", ")})${fn.returnType ? ` -> ${fn.returnType}` : ""}`,
+      detail: `${fn.isExported ? "export " : ""}${fn.isPure ? "pure " : ""}fn ${fn.name}(${fn.params.map((p) => (p.typeName ? `${p.name}: ${p.typeName}` : p.name)).join(", ")})${fn.returnType ? ` -> ${fn.returnType}` : ""}`,
       span: fn.span,
     });
+    if (fn.isExported && !isStatelessLib && !isIsolatedFn) {
+      const mutVar = findDurableMutationInStmts(fn.body, new Set(fn.params.map((p) => p.name)), new Set([fn.name]));
+      if (mutVar) {
+        diagnostics.push({
+          severity: "error",
+          message: `export fn '${fn.name}' cannot mutate durable 'var ${mutVar}' in a statechart (mark '${mutVar}' as 'transient var' or use a state transition)`,
+          span: fn.span,
+        });
+      }
+    }
     if (fn.isPure && purity.impurityReasons.has(fn.name)) {
       diagnostics.push({
         severity: "error",
@@ -3555,7 +3647,7 @@ export function lowerNodeCapAttenuation(
     } else {
       diagnostics.push({
         severity: "error",
-        message: `Unsupported 'with' capability attenuation '${ns}.${fn}' on node '${nodeName}' in flow '${flowName}'`,
+        message: `Unsupported 'under caps(...)' capability attenuation '${ns}.${fn}' on node '${nodeName}' in flow '${flowName}'`,
         span: v.span,
       });
     }
@@ -3582,11 +3674,21 @@ function checkFlow(
     if (nodeNames.has(n.name)) {
       diagnostics.push({ severity: "error", message: `Duplicate flow node '${n.name}' in flow '${flow.name}'`, span: n.span });
     }
+    let combinedCaps = n.withCaps ? [...n.withCaps] : [];
     if (n.withPolicy) {
-      policyTable.resolveRefAs(n.withPolicy, "caps");
+      const resolvedEntries = policyTable.resolveRef(n.withPolicy);
+      for (const ent of resolvedEntries) {
+        if (ent.kind === "caps") {
+          for (const [k, v] of Object.entries(ent.args)) {
+            if (v.value.kind === "call") {
+              combinedCaps.push({ key: k, value: v.value });
+            }
+          }
+        }
+      }
     }
-    if (n.withCaps && n.withCaps.length > 0) {
-      n.capAttenuation = lowerNodeCapAttenuation(n.withCaps, diagnostics, flow.name, n.name);
+    if (combinedCaps.length > 0) {
+      n.capAttenuation = lowerNodeCapAttenuation(combinedCaps, diagnostics, flow.name, n.name);
     }
     nodeNames.add(n.name);
     symbols.defs.push({ name: n.name, kind: "node", detail: `${n.name} = ${n.machine}()`, span: n.span });

@@ -99,7 +99,7 @@ interface {
   const CURRENCY: str = "USD"
 
   /// Value-type shopping cart.
-  struct Cart {
+  object Cart {
     readonly items: int = 0
     readonly totalCents: int = 0
     private auditTag: int = 7
@@ -178,7 +178,7 @@ unit store
 interface {
   const DEFAULT_TAX: float = 0.08
 
-  struct Store {
+  object Store {
     taxRate: float = 0.08
     basePrice: int
 
@@ -188,7 +188,7 @@ interface {
     pure fn get.price(self): int
   }
 
-  struct PromoStore(Store) {
+  object PromoStore(Store) {
     discount: int = 0
 
     pure fn new(taxRate: float, basePrice: int, discount: int): PromoStore
@@ -312,7 +312,7 @@ test("4. Visibility enforcement: readonly, private fields, and private impl help
 unit vault
 
 interface {
-  struct Account {
+  object Account {
     readonly balance: int = 0
     private pin: int = 1234
     label: str = "main"
@@ -346,7 +346,7 @@ use ./vault
 a = vault.Account.new(100, 4321)
 a.deposit(50)
 a.label = "savings"
-a2 = a with { label: "checking" }
+a2 = { ...a, label: "checking" }
 return { bal: a.balance, ok: a.check.pin(4321), l1: a.label, l2: a2.label }
 `,
     { bal: 150, ok: true, l1: "savings", l2: "checking" },
@@ -360,9 +360,9 @@ return { bal: a.balance, ok: a.check.pin(4321), l1: a.label, l2: a2.label }
     { virtualModules: { "./vault": vaultUnit } },
   );
 
-  // Negative 2: mutating readonly field via `with { ... }` outside unit
+  // Negative 2: mutating readonly field via `{ ...a, field: val }` outside unit
   assertCompileFails(
-    `use ./vault\na = vault.Account.new(100, 4321)\nb = a with { balance: 999 }\nreturn b.balance`,
+    `use ./vault\na = vault.Account.new(100, 4321)\nb = { ...a, balance: 999 }\nreturn b.balance`,
     /Cannot modify readonly field '.*balance'/,
     { virtualModules: { "./vault": vaultUnit } },
   );
@@ -422,7 +422,7 @@ test("5. Compile errors: missing/mismatched deferred bodies, immutable self muta
 
   // Missing deferred struct method body
   assertCompileFails(
-    `unit m\ninterface { struct Box { v: int; pure fn get(self): int } }\nimpl {}`,
+    `unit m\ninterface { object Box { v: int; pure fn get(self): int } }\nimpl {}`,
     /Missing implementation body in 'impl \{ \.\.\. \}' for struct method 'Box\.get'/,
   );
 
@@ -434,31 +434,31 @@ test("5. Compile errors: missing/mismatched deferred bodies, immutable self muta
 
   // Signature mismatch: return type mismatch
   assertCompileFails(
-    `unit m\ninterface { struct Box { v: int; pure fn get(self): int } }\nimpl { pure fn Box.get(self): str { return "x" } }`,
+    `unit m\ninterface { object Box { v: int; pure fn get(self): int } }\nimpl { pure fn Box.get(self): str { return "x" } }`,
     /Signature mismatch for 'Box\.get'/,
   );
 
   // Signature mismatch: var self vs self
   assertCompileFails(
-    `unit m\ninterface { struct Box { v: int; fn set(var self, n: int) } }\nimpl { fn Box.set(self, n: int) { return } }`,
+    `unit m\ninterface { object Box { v: int; fn set(var self, n: int) } }\nimpl { fn Box.set(self, n: int) { return } }`,
     /Signature mismatch for 'Box\.set'/,
   );
 
   // Mutating field on immutable `self`
   assertCompileFails(
-    `struct Box { v: int; fn bad(self, n: int) { self.v = n } }\nb = Box { v: 1 }\nreturn b.v`,
+    `object Box { v: int; fn bad(self, n: int) { self.v = n } }\nb = Box { v: 1 }\nreturn b.v`,
     /Cannot mutate field 'Box\.v' on immutable 'self'/,
   );
 
   // Cyclic embedding
   assertCompileFails(
-    `struct A(B) { x: int }\nstruct B(A) { y: int }\nreturn 1`,
+    `object A(B) { x: int }\nobject B(A) { y: int }\nreturn 1`,
     /Cyclic struct embedding/,
   );
 
   // Duplicate field in Child(Parent)
   assertCompileFails(
-    `struct A { x: int }\nstruct B(A) { x: int }\nreturn 1`,
+    `object A { x: int }\nobject B(A) { x: int }\nreturn 1`,
     /cannot redeclare field 'x' inherited from 'A'/,
   );
 
@@ -474,7 +474,7 @@ test("5. Compile errors: missing/mismatched deferred bodies, immutable self muta
 // ============================================================================
 test("6. Struct invariants: runtime validation across 3 engines, --mode raw stripping, and Lean 4 / TLA+ / Z3 export", () => {
   const validSrc = `
-struct Range {
+object Range {
   lo: int
   hi: int
   invariant self.lo <= self.hi
@@ -486,7 +486,7 @@ struct Range {
   }
 }
 
-struct BoundedRange(Range) {
+object BoundedRange(Range) {
   cap: int
   invariant self.hi <= self.cap
 }
@@ -535,7 +535,7 @@ int main(void) {
 
   // Invalid `var self` exit MUST fail (including inherited child invariant!)
   const invalidMutate = `
-struct Range {
+object Range {
   lo: int
   hi: int
   invariant self.lo <= self.hi
@@ -564,11 +564,11 @@ return r.lo
 
   // Formal prover exports: Lean 4, TLA+, Z3 SMT-LIB2
   const proverSrc = `
-struct Store {
+object Store {
   basePrice: int = 10
   invariant self.basePrice >= 0
 }
-struct PromoStore(Store) {
+object PromoStore(Store) {
   discount: int = 2
   invariant self.discount >= 0
 }
@@ -614,7 +614,7 @@ interface {
     Cancelled
   }
 
-  struct Order {
+  object Order {
     status: OrderStatus = .Pending
     qty: int
     unitPrice: int
@@ -642,7 +642,7 @@ impl {
   fn status.code {
     return match st {
       .Pending => 0
-      .Paid | .Shipped => 1
+      .Paid, .Shipped => 1
       .Cancelled => -1
     }
   }
@@ -678,8 +678,8 @@ with o {
   tot = .get.total()
 }
 
-// Postfix with { ... } still works without conflict!
-o2 = o with { qty: 10, status: .Cancelled }
+// Copy-with-update via universal spread works alongside 'with' target blocks!
+o2 = { ...o, qty: 10, status: .Cancelled }
 cShip = orders.status.code(o.status)
 cCanc = orders.status.code(o2.status)
 isNxtPaid = nxt == .Paid
@@ -720,7 +720,7 @@ qty = 3
 it = Item { taxRate, basePrice, qty }
 
 basePrice = 50
-it2 = it with { basePrice }
+it2 = { ...it, basePrice }
 
 raw = it.basePrice * it.qty
 total = it2.basePrice * it2.qty
@@ -738,7 +738,7 @@ return { raw: pair.raw, total: pair.total, rate: it2.taxRate }
 // ============================================================================
 test("9. Durable statechart var struct with var self method and transact rollback (3-engine parity)", () => {
   const src = `
-struct Wallet {
+object Wallet {
   cents: int = 0
   invariant self.cents >= 0
 
@@ -825,7 +825,7 @@ return { c, t }
   assert.ok(formatted1.includes("interface {"));
   assert.ok(formatted1.includes("    readonly taxRate: float = 0.08"));
   assert.ok(formatted1.includes("    invariant self.basePrice >= 0"));
-  assert.ok(formatted1.includes("  struct PromoStore(Store) {"));
+  assert.ok(formatted1.includes("  object PromoStore(Store) {"));
   assert.ok(formatted1.includes("  fn Store.new {"));
   assert.ok(formatted1.includes("  .set.price(30)"));
   // Formatted code must also compile & run cleanly!
@@ -856,7 +856,7 @@ test("11. Strict TP7 interface enforcement, omitted-signature errors, and /// do
 
   // Error 4: inline body on struct method inside interface { ... }
   assertCompileFails(
-    `unit m\ninterface {\n  struct S {\n    v: int\n    pure fn get(self): int { return self.v }\n  }\n}\nimpl {}`,
+    `unit m\ninterface {\n  object S {\n    v: int\n    pure fn get(self): int { return self.v }\n  }\n}\nimpl {}`,
     /inside 'interface \{ \.\.\. \}' must be signature-only/,
   );
 
@@ -889,7 +889,7 @@ unit billing
 /// \`\`\`
 interface {
   /// Immutable line item with validated price.
-  struct LineItem {
+  object LineItem {
     readonly sku: str
     price: int
     invariant self.price >= 0
@@ -926,7 +926,7 @@ return apply.discount(item.price, 5)
   assert.ok(md.includes("## Unit `billing`"), "docgen should emit Unit heading");
   assert.ok(md.includes("Retail billing unit for calculating order totals."), "docgen should include unit doc");
   assert.ok(md.includes("Public billing API with doctest:"), "docgen should include interface doc");
-  assert.ok(md.includes("### `struct LineItem`"), "docgen should emit Struct section");
+  assert.ok(md.includes("### `object LineItem`"), "docgen should emit Object section");
   assert.ok(md.includes("Immutable line item with validated price."), "docgen should include struct doc");
   assert.ok(md.includes("| `new` | pure | `(sku: str, price: int): LineItem` | Construct a validated line item. |"), "docgen should include static method doc & sig");
   assert.ok(md.includes("| `set.price` | fn | `(var self: LineItem, next: int)` | Update item price in place. |"), "docgen should include var self method doc & sig");

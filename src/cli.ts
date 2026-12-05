@@ -76,7 +76,7 @@ function usage(exitCode = 1): never {
       "  verin trace <file.verin> [--input k=v] [--event name[:arg1,arg2]]... [--tick] [--view name[:args]] [--strict] [--json] [mode flags]",
       "  verin eval|(-e) '<code>|-' [--caps fs:ro,pty] [--root dir] [--fuel 500000] [--input k=v] [--raw|-r] [--json]",
       "  verin serve <file.verin> [--port 8080] [--host 127.0.0.1] [--root dir] [--binary] [--verify] [--tls-cert cert.pem --tls-key key.pem] [--site name] [--snapshot store.json] [mode flags]",
-      "  verin bindgen <file.verin|file.wasm> [-o out.ts] [--name Machine] [--inline] [--target wasm|native --lang python|go|rust|node --lib ./libm.so --prefix pfx_ --dlopen]",
+      "  verin bindgen <file.verin|file.wasm> [-o out.ts] [--name Machine] [--inline] [--target wasm|native --lang python|go|rust|node|swift|cs --lib ./libm.so --prefix pfx_ --dlopen]",
       "  verin check <file.verin> [--fix] [--json] [--watch]",
       "  verin fmt <file.verin> [--write|-w] [--check]",
       "  verin skill",
@@ -133,7 +133,7 @@ const SUBCMD_HELP: Record<string, string> = {
   eval: "Usage: verin eval|(-e) '<code>|-' [--caps fs:ro,pty] [--root dir] [--fuel 500000] [--input k=v] [--raw|-r] [--json]",
   "-e": "Usage: verin eval|(-e) '<code>|-' [--caps fs:ro,pty] [--root dir] [--fuel 500000] [--input k=v] [--raw|-r] [--json]",
   compile: "Usage: verin compile <file.verin...> [-o out.wasm|out.ll|out.so|libout.a] [--target wasm|wasm-rt|llvm|native] [--prefix pfx_] [--profile dev|fast|release] [--lto off|thin|full] [--opt O0|O1|O2|O3] [--emit-header out.h] [--emit-lean out.lean] [--emit-tla out.tla] [--emit-smt out.smt2]",
-  bindgen: "Usage: verin bindgen <file.verin|file.wasm> [-o out.ts] [--name Machine] [--inline] [--target wasm|native --lang python|go|rust|node --lib ./libm.so --prefix pfx_ --dlopen]",
+  bindgen: "Usage: verin bindgen <file.verin|file.wasm> [-o out.ts] [--name Machine] [--inline] [--target wasm|native --lang python|go|rust|node|swift|cs --lib ./libm.so --prefix pfx_ --dlopen]",
   check: "Usage: verin check <file.verin> [--json] [--watch]",
   fmt: "Usage: verin fmt <file.verin> [--write|-w] [--check]",
   verify: "Usage: verin verify <file.verin> [--depth 12] [--max-states 1500] [--explain] [--watch]",
@@ -271,7 +271,12 @@ if (cmd === "--version" || cmd === "-v" || cmd === "-V" || cmd === "version") {
   } else {
     console.log(JSON.stringify(res.output, null, 2));
   }
-  process.exit(0);
+  const evalFailed =
+    res.done &&
+    res.output !== null &&
+    typeof res.output === "object" &&
+    (res.output as { ok?: unknown }).ok === false;
+  process.exit(evalFailed ? 1 : 0);
 } else if (cmd === "lsp") {
   startStdioLsp();
 } else if (cmd === "mcp") {
@@ -1642,6 +1647,14 @@ function runCli(cmd: string, file: string, rest: string[]): void {
       console.log(typeof res.output === "string" ? res.output : JSON.stringify(res.output, null, 2));
     } else if (!res.done) {
       console.log(JSON.stringify({ pausedIn: res.snapshot.state, waiting: res.snapshot.waiting }, null, 2));
+    }
+    if (
+      res.done &&
+      res.output !== null &&
+      typeof res.output === "object" &&
+      (res.output as { ok?: unknown }).ok === false
+    ) {
+      process.exitCode = 1;
     }
   } else {
     usage();

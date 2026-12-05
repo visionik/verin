@@ -4,25 +4,21 @@
  * Prefers local repo `dist/cli.js` -> global `verin` -> `npx -y verin-lang`.
  */
 import { spawn } from "node:child_process";
-import { existsSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
+import { resolveVerinLauncher } from "./resolve-verin.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const repoCli = resolve(here, "..", "..", "..", "dist", "cli.js");
 const extraArgs = process.argv.slice(2);
 const mcpArgs = ["mcp", "--stdio", ...(extraArgs.length ? extraArgs : ["--caps", "fs:ro"])];
+const launcher = resolveVerinLauncher(here);
 
-let cmd = "npx";
-let args = ["-y", "verin-lang", ...mcpArgs];
-if (existsSync(repoCli)) {
-  cmd = process.execPath;
-  args = [repoCli, ...mcpArgs];
-}
-
-const child = spawn(cmd, args, { stdio: "inherit" });
+const child = spawn(launcher.cmd, [...launcher.prefixArgs, ...mcpArgs], {
+  stdio: "inherit",
+  shell: launcher.shell,
+});
 child.on("exit", (code) => process.exit(code ?? 0));
 child.on("error", (err) => {
-  process.stderr.write(`verin-mcp launcher error: ${err.message}\n`);
+  process.stderr.write(`verin-mcp launcher error (${launcher.cmd}): ${err.message}\n`);
   process.exit(1);
 });

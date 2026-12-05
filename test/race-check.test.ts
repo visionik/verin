@@ -255,7 +255,7 @@ return r
 
   assertCompileError(
     `
-struct Counter {
+object Counter {
   v: int
   fn add(var self, n: int) { self.v += n }
   pure fn get(self): int { return self.v }
@@ -275,7 +275,7 @@ test("6. Positive: fresh branch-local temps, shadowed loop vars, immutable metho
   const validSrc = `
 var base = 10
 
-struct Box {
+object Box {
   v: int
   pure fn get(self): int { return self.v }
 }

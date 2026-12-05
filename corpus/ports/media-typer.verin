@@ -13,7 +13,7 @@ fn is_alnum(ch: str): bool {
 fn is_type_char(ch: str): bool {
   if is_alnum(ch) { return true }
   return match ch {
-    "!" | "#" | "$" | "&" | "-" | "^" | "_" => true,
+    "!", "#", "$", "&", "-", "^", "_" => true,
     _ => false,
   }
 }

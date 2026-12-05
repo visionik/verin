@@ -25,7 +25,7 @@
 
 ### Nominal `enum`, `object` / `struct`, `[T]` Generics, `var` Parameters & Contiguous Typed Arrays
 - **`enum Name` (Unit & Payload-Bearing Algebraic Data Types):** Unit enums (`enum E: u8 { A, B }`) lower to 1-byte discriminants and O(1) LLVM `switch i32`; payload-bearing enums (`enum Payment { Pending, Approved(txId: str, cents: int) }`) support `.Variant(...)` shorthand, compile-time exhaustive `match`, Lean 4 `inductive`, TLA+ finite sets, and Z3 `declare-datatypes`.
-- **`object` / `struct` (Light-OOP Encapsulation):** `object` (first-class synonym for `struct`) supports packed LLVM/WASM layout, `readonly` and `private` field visibility, `var self` mutating methods, `interface { ... }` / `impl { ... }` units, `verin doc --interface` extraction, shorthand construction, functional update (`tok with { end: i }`), `match` destructuring, and automatic JSON serialization.
+- **`struct` (Pure Data) vs `object` (Light-OOP Encapsulation):** `struct` defines pure flat data records (fields, defaults, and optional `invariant` rules; no methods, visibility modifiers, or embedding). `object` defines encapsulated Light-OOP value types with packed LLVM/WASM layout, `readonly` and `private` field visibility, `self` / `var self` methods, single embedding (`object Child(Parent)`), deferred `interface { ... }` / `impl { ... }` units, `verin doc --interface` extraction, shorthand construction, universal copy-with-update spread (`{ ...tok, end: i }`), `match` destructuring, and automatic JSON serialization. `impl Display | Encode | Decode for T` works on both `struct` and `object`.
 - **Zero-Cost Bracket-Free Generics `[T]`:** Monomorphized generic `enum Option[T]`, `fn unwrapOr[T](...)`, and compile-time `const` size parameters (`object Matrix[T, rows: int, cols: int] { data: T[rows * cols] }`).
 - **Step-local mutability, stack `alloca` & `var` parameters:** Fresh locals inside `fn`/`view`/`on` are mutable in-place with no `mut` keyword; non-escaping local typed arrays (`<= 4 KB`) lower to stack `alloca` in LLVM Native. Mark a parameter `var` (`fn heapPush(var h: i32[], v: i32)`) to mutate the caller's collection in-place.
 - **Contiguous typed arrays, `soa` & `comptime`:** `i32[n]`, `i32[n; fill]`, `i32[](cap: 64)`, `u8[]`/`bytes`, `f64[]`, `Struct[]`, and columnar `soa Struct[]`. Pure functions called in `const` declarations evaluate at compile time into `.rodata` tables.
@@ -205,10 +205,10 @@ Verin compiles hierarchical statecharts statically via LCA flattening across Saf
 - **`?` operator:** Propagates errors to the enclosing `transact` (triggering rollback) or state `on error(e)` handler.
 - **`transact { ... }`:** Commits filesystem/state mutations on normal exit; rolls back on `rollback` or unhandled `?` error.
 - **`sandbox { ... }`:** Isolated copy-on-write execution; **discards by default** unless `commit` is explicitly executed.
-- **`defer { ... }` / `unwind { ... }` (alias `errdefer`):** Scope-exit cleanup (`defer` runs unconditionally like `finally`; `unwind` runs only on error, `rollback`, or uncommitted `sandbox` discard, enables concise Saga compensation for external APIs).
+- **`defer { ... }` / `unwind { ... }`:** Scope-exit cleanup (`defer` runs unconditionally like `finally`; `unwind` runs only on error, `rollback`, or uncommitted `sandbox` discard, enabling concise Saga compensation for external APIs).
 - **`within { time, fuel, calls, cost } { ... }`:** Hard host-enforced resource and cost budgets.
 - **`secret name = host.secret("KEY")`:** Opaque, non-inspectable credential handle.
-- **`grammar Name : abnf|ebnf|docopt [{ max_bytes }] <<<...>>>`:** Unified comptime parser supporting RFC 5234 ABNF, PEG-style EBNF, and compile-time typed Docopt CLI specs (`os.args() |> parse(Name)` with static flag/argument/subcommand typo checking and verbatim `--help`).
+- **`grammar Name : abnf|ebnf|docopt (maxBytes: 8kb) <<<...>>>`:** Unified comptime parser supporting RFC 5234 ABNF, PEG-style EBNF, and compile-time typed Docopt CLI specs (`os.args() |> parse(Name)` with static flag/argument/subcommand typo checking and verbatim `--help`).
 - **Portable CLI (`use os`, `os.args()`, `cli.parse` / `cli.help`):** `os.args()` returns the raw argument vector across WASM, CLI (`verin run ... -- <args>`), browser, and LLVM Native; `packages/std/cli.verin` provides dynamic runtime parsing alongside compile-time `grammar Name : docopt`.
 
 ---
@@ -255,7 +255,7 @@ repeat_stmt     = "repeat" ( block | [ "(" [ args ] ")" ] )
                   { "until" expr | "after" duration | "backoff" number [ "x" ] | "cap" duration | "jitter" ( number "%" | duration ) | "max" expr [ transition_stmt | block ] | "else" ( transition_stmt | block ) } ;
 if_stmt         = "if" expr block { "else" "if" expr block } [ "else" block ] ;
 for_stmt        = "for" ident "in" expr block ;
-defer_stmt      = ( "defer" | "unwind" | "errdefer" ) ( block | stmt ) ;
+defer_stmt      = ( "defer" | "unwind" ) ( block | stmt ) ;
 return_stmt     = "return" [ expr ] ;
 emit_stmt       = "emit" ident [ "(" [ args ] ")" ] ;
 block           = "{" { stmt sep } [ expr ] "}" ;
@@ -274,8 +274,8 @@ bitor_expr      = bitxor_expr { "|" bitxor_expr } ;
 bitxor_expr     = bitand_expr { "^" bitand_expr } ;
 bitand_expr     = shift_expr { "&" shift_expr } ;
 shift_expr      = add_expr { ( "<<" | ">>" | ">>>" ) add_expr } ;
-add_expr        = mul_expr { ( "+" | "-" ) mul_expr } ;
-mul_expr        = unary_expr { ( "*" | "/" | "%" ) unary_expr } ;
+add_expr        = mul_expr { ( "+" | "-" | "+%" | "-%" ) mul_expr } ;
+mul_expr        = unary_expr { ( "*" | "*%" | "/" | "%" ) unary_expr } ;
 unary_expr      = ( "!" | "-" | "~" | "try" ) unary_expr | postfix_expr ;
 
 postfix_expr    = primary { "." ident | "[" expr "]" | "(" [ args ] ")" | "?" } ;

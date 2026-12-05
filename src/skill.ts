@@ -6,16 +6,16 @@ export const AGENT_PRIMER = `# Verin Primer (<1000 tok)
 \`.verin\`->\`.wasm\`/LLVM. Check:\`verin check f.verin --json\`.
 
 ## 5 Laws
-1.\`{...}\` blocks/records(\`{a:1}\`,pun\`{a,b}\`),not config.
+1.\`{...}\` blocks/records(\`{a:1}\`,\`{a,b}\`),not config.
 2.\`(...)\` args,\`k:v\` opts,policy overrides(\`fast(max:10)\`).
 3.\`:\` types/contracts(\`x:int\`,\`fn f(n:int):int\`,\`machine M:Gw\`).
 4.\`->\` transitions ONLY(\`->rev\`,\`after 24h->err\`).
-5.\`under\` monotonic \`policy\`(nested tightens).
+5.\`under\` monotonic \`policy\`.
 Top=script;\`state\`s=durable.\`[transient] var x=0\` persists;\`x=0\` local.Raw:\`<<<t...t>>>\`.Pipe:\`.\`.
 
 ## Syntax & Stdlib
-- Decls:\`unit u;interface{sigs};impl{fn T.m{}}\`;\`use c1,c2\`/\`./u\`;\`policy p=budget(fuel:,calls:,time:),retry(after:,backoff:,cap:,max:),caps(fs:"ro"|"none",web:[...])\`;\`bitset B:u8{a,b}\`;\`struct C(P){[readonly|private] f:T=v;invariant e;[pure] fn m([var] self)}\`+\`super.*\`;\`[pure] fn get.cost(a):T=e|{...}\`;\`host fn f(a):T ensures e\`;\`const c=pureFn()\`;\`grammar G:docopt<<<...>>>\`;\`[initial|final] state s(a){entry|exit|var|invariant|always->d|history->d|state c|on a,b|on *[when g]{raise ev}->d|after 5s->d|repeat}\`;\`flow{supervise{...}}\`;\`trait/contract/migrate\`.
-- OOP/Dot:\`with x{.m();.f=v}\`(no nest);\`.Variant\` enum;\`S{a,b}\`/\`s with{a}\` pun.
+- Decls:\`unit u;interface{sigs};impl{fn T.m{}}\`;\`use c1,c2\`/\`./u\`;\`policy p=budget(fuel:,calls:,time:),retry(after:,backoff:,cap:,max:),caps(fs:"ro"|"none",web:[...])\`;\`bitset B:u8{a,b}\`;\`struct D{f:T=v}\`;\`object C(P){[readonly|private] f:T=v;invariant e;[pure] fn m([var] self)}\`+\`super.*\`;\`[pure] fn get.cost(a):T=e|{...}\`;\`host fn f(a):T ensures e\`;\`const c=f()\`;\`grammar G:docopt<<<...>>>\`;\`[initial|final] state s(a){entry|exit|var|invariant|always->d|history->d|state c|on a,b|on *[when g]{raise e}->d|after 5s->d|repeat}\`;\`flow{supervise{...};n=M() under caps(...)}\`;\`trait/contract/migrate\`.
+- OOP:\`with x{.m();.f=v}\`(no nest);\`.V\` enum;\`S{a,b}\`/\`{...s,a:1}\`.
 - Caps/Std:\`fs/web/sh($\`...\`),os.args/net/proc/sql/kv/git/clock/rand/flags/pty/gpu\`;\`cli/json/data/math/bytes/map/glob/path/ip/crypto\`;\`int/num/str/bool/len/keys/entries/uniq/in(a,b)\`;\`x is T\`.
 - Methods:\`.len/.starts/.ends/.has/.indexOf/.slice/.split/.trim/.lower/.upper/.charCode/.push\`;bit:\`&|^~<<>>>>>/.and/.or/.xor/.not/.and.not/.shl/.shr/.shr.u\`;bs:\`.all/.any/.none/.raw/.count/.clear/.fill\`.
 - SIMD:\`u8/i8x16..64,u16/i16x8..32,u32/i32/f32x4..16,f64x2..8,boolx2..64\`;\`T.splat/zero/load/load.pad/join\`,\`.store/.store.part/.add.sat/.sub.sat/.fma/.min/.max/.clamp/.abs/.sqrt/.sum/.with/.swizzle/.slide/.zip.lo|hi/.unzip.even|odd/.to.<e>/.lo/.hi/.as.<T>\`,mask\`.any/.all/.none/.count/.bitmask/.first/.select\`+\`&&/||/!\`;\`aos T[]\`.

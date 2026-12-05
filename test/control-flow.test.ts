@@ -24,7 +24,7 @@ input msg = { kind: "tool_call", name: "read", meta: { retries: 2 } }
 label = match status {
   -1 => "negative"
   200..300 => "ok"
-  401 | 403 => "auth"
+  401, 403 => "auth"
   400..=499 => "client"
   code when code >= 500 => "server:" + str(code)
   _ => "other"
@@ -471,28 +471,15 @@ return { cls: cls, page: page }
   assert.deepEqual(initMachine(wasm, { code: 302, route: "/about" }).output, { cls: "redirect", page: "other" });
   assert.deepEqual(initMachine(wasm, { code: 403, route: "/" }).output, { cls: "auth", page: "home" });
 
-  // Deprecated `|` still works with a warning, and `formatVerin` migrates it to `,` while preserving `|` pipelines
+  // Legacy `|` in match arms is now rejected cleanly since `|` is bitwise OR
   const legacySrc = `
-fn demo(code: int, xs: list): record {
-  cls = match code {
+fn demo(code: int): str {
+  return match code {
     200 | 201 | 204 => "ok"
     _ => "other"
   }
-  total = xs |> where(. > 0) |> sum
-  return { cls: cls, total: total }
 }
-return demo(201, [1, -2, 3])
+return demo(201)
 `;
-  const checkedLegacy = check(parse(legacySrc));
-  assert.equal(checkedLegacy.diagnostics.filter((d) => d.severity === "error").length, 0);
-  assert.ok(
-    checkedLegacy.diagnostics.some((d) => d.severity === "warning" && d.message.includes("Deprecated '|' in match pattern")),
-    `expected deprecation warning, got: ${JSON.stringify(checkedLegacy.diagnostics)}`,
-  );
-  const formatted = formatVerin(legacySrc);
-  assert.match(formatted, /200, 201, 204 => "ok"/);
-  assert.match(formatted, /xs \|> where\(\. > 0\) \|> sum/);
-  const checkedFormatted = check(parse(formatted));
-  assert.equal(checkedFormatted.diagnostics.length, 0);
-  assert.deepEqual(initMachine(compile(formatted).wasm).output, { cls: "ok", total: 4 });
+  assert.throws(() => parse(legacySrc), /Use comma-separated match patterns/);
 });

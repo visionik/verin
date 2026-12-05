@@ -1,25 +1,22 @@
 #!/usr/bin/env node
 /**
  * Launcher for `verin lsp` from the Claude Code / Grok Build plugin.
+ * Prefers local repo `dist/cli.js` -> global `verin` -> `npx -y verin-lang`.
  */
 import { spawn } from "node:child_process";
-import { existsSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
+import { resolveVerinLauncher } from "./resolve-verin.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const repoCli = resolve(here, "..", "..", "..", "dist", "cli.js");
+const launcher = resolveVerinLauncher(here);
 
-let cmd = "npx";
-let args = ["-y", "verin-lang", "lsp"];
-if (existsSync(repoCli)) {
-  cmd = process.execPath;
-  args = [repoCli, "lsp"];
-}
-
-const child = spawn(cmd, args, { stdio: "inherit" });
+const child = spawn(launcher.cmd, [...launcher.prefixArgs, "lsp"], {
+  stdio: "inherit",
+  shell: launcher.shell,
+});
 child.on("exit", (code) => process.exit(code ?? 0));
 child.on("error", (err) => {
-  process.stderr.write(`verin-lsp launcher error: ${err.message}\n`);
+  process.stderr.write(`verin-lsp launcher error (${launcher.cmd}): ${err.message}\n`);
   process.exit(1);
 });

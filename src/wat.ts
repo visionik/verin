@@ -706,6 +706,27 @@ export function emitWatToLlvm(
     host.emit(`${r} = bitcast ${fromVec} ${reg} to <16 x i8>`);
     return r;
   };
+  const coerceExitVal = (v: LlvmStackVal): string => {
+    if (v.ty === expectedRet) return v.reg;
+    const r = host.fresh("wret");
+    if (v.ty === "ptr" && (expectedRet === "i32" || expectedRet === "i64")) {
+      host.emit(`${r} = ptrtoint ptr ${v.reg} to ${expectedRet}`);
+      return r;
+    }
+    if (v.ty === "i64" && expectedRet === "i32") {
+      host.emit(`${r} = trunc i64 ${v.reg} to i32`);
+      return r;
+    }
+    if (v.ty === "i32" && expectedRet === "i64") {
+      host.emit(`${r} = sext i32 ${v.reg} to i64`);
+      return r;
+    }
+    if ((v.ty === "i32" || v.ty === "i64") && expectedRet === "double") {
+      host.emit(`${r} = sitofp ${v.ty} ${v.reg} to double`);
+      return r;
+    }
+    return v.reg;
+  };
 
   for (const ins of parsed.instrs) {
     const op = ins.op;
@@ -781,7 +802,7 @@ export function emitWatToLlvm(
     }
     if (op === "return") {
       const v = pop();
-      host.emit(`store ${expectedRet} ${v.reg}, ptr ${exitSlot}, align 8`);
+      host.emit(`store ${expectedRet} ${coerceExitVal(v)}, ptr ${exitSlot}, align 8`);
       host.emitTerm(`br label %${exitLabel}`);
       continue;
     }
@@ -1197,7 +1218,7 @@ export function emitWatToLlvm(
 
   if (!host.isTerminated()) {
     const finalVal = stack.length > 0 ? pop() : { reg: expectedRet === "double" ? "0.0" : "0", ty: expectedRet };
-    host.emit(`store ${expectedRet} ${finalVal.reg}, ptr ${exitSlot}, align 8`);
+    host.emit(`store ${expectedRet} ${coerceExitVal(finalVal)}, ptr ${exitSlot}, align 8`);
     host.emitTerm(`br label %${exitLabel}`);
   }
   host.label(exitLabel);

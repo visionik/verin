@@ -1494,12 +1494,25 @@ export function buildNativeFlowBinary(
 
     const resolvedNodes: ResolvedFlowNode[] = rawFlow.nodes.map((n, idx) => {
       let nodeAtt = n.capAttenuation;
-      if (!nodeAtt && n.withCaps && n.withCaps.length > 0) {
-        const diags: Diagnostic[] = [];
-        nodeAtt = lowerNodeCapAttenuation(n.withCaps, diags, rawFlow.name, n.name);
-        const errs = diags.filter((d) => d.severity === "error");
-        if (errs.length > 0) {
-          throw new Error(`Invalid 'with' caps on node '${n.name}': ${errs.map((e) => e.message).join("; ")}`);
+      if (!nodeAtt) {
+        const capEntries = n.withCaps ? [...n.withCaps] : [];
+        if (n.withPolicy) {
+          const resolvedEntries = policyTable.resolveRef(n.withPolicy);
+          for (const ent of resolvedEntries) {
+            if (ent.kind === "caps") {
+              for (const [k, v] of Object.entries(ent.args)) {
+                if (v.value.kind === "call") capEntries.push({ key: k, value: v.value });
+              }
+            }
+          }
+        }
+        if (capEntries.length > 0) {
+          const diags: Diagnostic[] = [];
+          nodeAtt = lowerNodeCapAttenuation(capEntries, diags, rawFlow.name, n.name);
+          const errs = diags.filter((d) => d.severity === "error");
+          if (errs.length > 0) {
+            throw new Error(`Invalid 'under caps(...)' on node '${n.name}': ${errs.map((e) => e.message).join("; ")}`);
+          }
         }
       }
       const inputsObj: Record<string, unknown> = {};

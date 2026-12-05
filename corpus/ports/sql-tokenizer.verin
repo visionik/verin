@@ -37,10 +37,10 @@ fn is_digit(c: i32): bool {
 
 fn is_keyword(up: str): bool {
   return match up {
-    "SELECT" | "FROM" | "WHERE" | "AND" | "OR" | "NOT" | "IN" | "IS" | "NULL" | "AS" => true,
-    "JOIN" | "LEFT" | "INNER" | "ON" | "GROUP" | "BY" | "ORDER" | "ASC" | "DESC" => true,
-    "LIMIT" | "OFFSET" | "INSERT" | "INTO" | "VALUES" | "UPDATE" | "SET" | "DELETE" => true,
-    "CREATE" | "TABLE" | "DISTINCT" => true,
+    "SELECT", "FROM", "WHERE", "AND", "OR", "NOT", "IN", "IS", "NULL", "AS" => true,
+    "JOIN", "LEFT", "INNER", "ON", "GROUP", "BY", "ORDER", "ASC", "DESC" => true,
+    "LIMIT", "OFFSET", "INSERT", "INTO", "VALUES", "UPDATE", "SET", "DELETE" => true,
+    "CREATE", "TABLE", "DISTINCT" => true,
     _ => false,
   }
 }

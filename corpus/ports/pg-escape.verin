@@ -11,12 +11,12 @@
 
 fn is_reserved_sql(w: str): bool {
   return match w.lower() {
-    "select" | "from" | "where" | "table" | "user" | "order" | "group" | "limit" => true,
-    "insert" | "update" | "delete" | "drop" | "create" | "alter" | "index" | "join" => true,
-    "and" | "or" | "not" | "null" | "true" | "false" | "in" | "as" | "by" | "on" => true,
-    "into" | "values" | "set" | "having" | "distinct" | "union" | "case" | "when" => true,
-    "then" | "else" | "end" | "all" | "any" | "primary" | "key" | "foreign" | "check" => true,
-    "default" | "grant" | "column" | "constraint" | "window" | "returning" => true,
+    "select", "from", "where", "table", "user", "order", "group", "limit" => true,
+    "insert", "update", "delete", "drop", "create", "alter", "index", "join" => true,
+    "and", "or", "not", "null", "true", "false", "in", "as", "by", "on" => true,
+    "into", "values", "set", "having", "distinct", "union", "case", "when" => true,
+    "then", "else", "end", "all", "any", "primary", "key", "foreign", "check" => true,
+    "default", "grant", "column", "constraint", "window", "returning" => true,
     _ => false,
   }
 }
