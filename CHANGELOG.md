@@ -5,6 +5,23 @@ All notable changes to **Verin** (formerly StateScript) will be documented in th
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.2] - 2026-12-05
+
+### Added
+- **Quarantined Native `sys` Capability Tier (`use sys.ffi`, `use sys.mem`, `use sys.thread`, #49):**
+  - Idiomatic Verin native FFI surface with zero `@` decorators: compile-time `if` / `match` on `target.*` (top-level declaration splicing and dead-branch pruning before type-checking), `unit(raw)`, `struct(c)` / `struct(c, packed)` / `struct(c, align: N)`, `extern "C"` (`from "lib"`, `from framework("Name")`, `from static("lib")`, `as "sym"`, `var` out-parameters), machineless `export "C" fn`, `c"..."` static NUL-terminated strings (interior NUL rejected at lex time), exact 64-bit hex/binary literals (`>52`-bit `BigInt` preservation), and LIFO `defer` execution in LLVM native builds.
+  - Pure-TS C-ABI layout and register-lowering engine (`src/c-abi.ts`): x86-64 System V eightbyte classification (`byval` / `sret`) and ARM64 AAPCS64 HFA (`[N x float/double]`) + `<=16B` `[2 x i64]` + `indirect` / `sret`, verified live against Clang on Linux x86-64 and Apple Clang 21.0.0 on macOS ARM64.
+  - Native `sys.ffi` and `sys.mem` (`src/sys-llvm.ts`, `runtime/verin_sys.c`): `sys.ffi.cstr.{with,alloc,free,read}`, `sys.ffi.{str.read,bytes.read,errno}`, `sys.mem.{alloc,free,map,unmap,view,copy,fill,zero,ptr,sizeof,alignof}`, `MemView` (`.len`, `.ptr`, `[lo..hi]`, `.as.*`, `.write.*`, `.volatile.*`), and `Ptr[T]` / `PtrMut[T]` (including direct field projection into `struct(c)`).
+  - Native `sys.thread` and lock-free `Atomic[T]` (`src/sys-llvm.ts`, `runtime/verin_sys.c`): `sys.thread.{spawn,name,id,sleep,yield,fence}`, `Thread` (`join`, `detach`, `pin`, `name`), `Mutex` (`lock`, `unlock`, `try.lock`, `with`, `free`), `Cond` (`wait` with optional `timeout:`, `notify.one`, `notify.all`, `free`), and LLVM hardware `Atomic[T]` (`load`, `store`, `swap`, `cas`, `cas.weak`, `fetch.{add,sub,and,or,xor}` with `.relaxed` / `.acquire` / `.release` / `.acq_rel` / `.seq`).
+  - Strict quarantine enforced: `sys.*` is forbidden in WASM builds, rejected without `use sys.*`, denied in native builds without explicit `--allow-cap`, and pure Verin binaries (`caps: none`) link zero `verin_sys_*` symbols.
+- **Self-Hosted `verinc` Compiler Tree (`compiler/`):**
+  - Merged `spike/verinc-selfhost` into `main`, adding the Verin-written self-hosted compiler modules (`compiler/`) and bootstrap test suites (`test/self-hosted-spike.test.ts`, `test/selfhost-bootstrap.test.ts`).
+
+### Fixed
+- **macOS C11 & Mach-O Native Runtime (`#50`, `runtime/verin_{rt,pool,posix,sys}.c`):** Defined `_DARWIN_C_SOURCE 1` on Apple targets and replaced undefined weak extern declarations with weak default stubs in `runtime/verin_rt.c` and `runtime/verin_pool.c` so native builds without `verin_posix.c` link cleanly on macOS ARM64.
+- **Match-Arm Local Reassignment & Float Coercion (`#51`):** Fixed `walkStmtTree` across `src/ir.ts`, `src/llvm-emit.ts`, and `src/wasm-rt-emit.ts` so locals and params reassigned inside `match`, `repeat`, and block expressions are never falsely hoisted or mis-typed; added `f64.truncSat32` / `f64.truncSat`, outlined fast WASM helpers (`-31%` size), and parallel LLVM sharding (`2.24x` faster).
+- **`soa Struct[]` in Struct/Object Fields (`#48`):** Fixed `soa Struct[]` field access and `Cursor.pos` bounds across Safe WASM, Fast i64 WASM, and LLVM Native.
+
 ## [0.9.1] - 2026-12-04
 
 ### Added
