@@ -3265,6 +3265,18 @@ class LlvmFnBuilder {
     if (objExpr.kind === "ident" && this.constRodataLists.has(objExpr.name)) {
       return String(this.constRodataLists.get(objExpr.name)!.len);
     }
+    if (objExpr.kind === "ident" && this.localSoaType.has(objExpr.name)) {
+      const obj = this.emitExpr(objExpr);
+      const raw = this.fresh("sl_raw");
+      const sp = this.fresh("sl_p");
+      const fp0 = this.fresh("sl_f0");
+      const col0 = this.fresh("sl_c0");
+      this.emit(`${raw} = and i64 ${obj}, 281474976710655`);
+      this.emit(`${sp} = inttoptr i64 ${raw} to ptr`);
+      this.emit(`${fp0} = getelementptr inbounds %VerinStructHdr, ptr ${sp}, i32 1`);
+      this.emit(`${col0} = load i64, ptr ${fp0}, align 8`);
+      return this.emitInlineValLenI32(col0);
+    }
     // Round 4 Bet (`list_pop_and_split_len`): `s.split(singleAsciiByte).len` -> O(N) memchr count with ZERO allocations!
     if (
       isOptBetEnabled("list_pop_and_split_len", true) &&

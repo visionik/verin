@@ -10227,7 +10227,7 @@ export function emitWasmRt(checked: CheckedProgram, options: EmitWasmRtOptions =
     ...(exposedBuffers.length > 0 ? { buffers: exposedBuffers } : {}),
     inputs: inputSetterDefs.map((s) => ({ name: s.field.name, setterName: s.name })),
     rootFields: ir.fields
-      .filter((f) => f.scope === "root")
+      .filter((f) => f.scope === "root" && !f.transient)
       .map((f) => ({ name: f.name, offset: HDR_SIZE + (f.structFieldIdx - 1) * 8, irType: f.irType })),
     capabilities: effectiveCaps,
     mode,
