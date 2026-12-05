@@ -1,0 +1,281 @@
+/// Verin Self-Hosted Compiler Spike: Semantic & Capability Checker (`unit checker`).
+/// Validates capability declarations (`use pty/fs/os/gpu/...`), `pure fn` isolation,
+/// duplicate declarations, and Harel/SCXML compound statechart transition & `history` targets.
+unit checker
+
+use ./ast as ast
+use ./parser as parser
+
+interface {
+  /// Light-OOP semantic analyzer state.
+  object Checker {
+    readonly prog: record
+    diagnostics: list
+    private declaredCaps: list
+    private knownStates: list
+    private knownFns: list
+
+    /// Create a Checker for a parsed AST program record.
+    pure fn new(prog: record): Checker
+    /// Run all semantic, capability, purity, and statechart validation passes.
+    fn run(var self): record
+    /// Number of error-severity diagnostics collected.
+    pure fn error.count(self): int
+  }
+
+  /// Convenience entrypoint: lex + parse + check a Verin source string.
+  fn check.source(src: str): record
+}
+
+impl {
+  pure fn listHas(xs: list, needle: str): bool {
+    for i in 0..xs.len {
+      if xs[i] == needle { return true }
+    }
+    return false
+  }
+
+  pure fn isCapNamespace(name: str): bool {
+    return match name {
+      "pty", "fs", "os", "web", "sh", "net", "proc", "gpu", "sql", "kv", "git", "clock", "rand", "flags" => true
+      _ => false
+    }
+  }
+
+  fn collectStates(var chk: Checker, states: list, prefix: str) {
+    for i in 0..states.len {
+      st = states[i]
+      fullName = prefix.len > 0 ? prefix + "." + st.name : st.name
+      if listHas(chk.knownStates, fullName) {
+        chk.diagnostics.push(
+          ast.Diagnostic.error(st.line, 1, "Duplicate state declaration '" + fullName + "'", "Rename one of the states")
+        )
+      } else {
+        chk.knownStates.push(fullName)
+        if !listHas(chk.knownStates, st.name) {
+          chk.knownStates.push(st.name)
+        }
+        if st.hasHistory {
+          chk.knownStates.push(fullName + ".history")
+          chk.knownStates.push(fullName + ".deepHistory")
+        }
+      }
+      if st.children.len > 0 {
+        collectStates(chk, st.children, fullName)
+      }
+    }
+  }
+
+  fn validateStateTargets(var chk: Checker, states: list) {
+    for i in 0..states.len {
+      st = states[i]
+      if st.hasHistory && st.historyTarget.len > 0 {
+        if !listHas(chk.knownStates, st.historyTarget) {
+          chk.diagnostics.push(
+            ast.Diagnostic.error(
+              st.line, 1,
+              "Unknown history default target '" + st.historyTarget + "' in state '" + st.name + "'",
+              "Point history -> to a child state inside '" + st.name + "'"
+            )
+          )
+        }
+      }
+      for j in 0..st.transitions.len {
+        tr = st.transitions[j]
+        if !listHas(chk.knownStates, tr.target) {
+          chk.diagnostics.push(
+            ast.Diagnostic.error(
+              tr.line, 1,
+              "Unknown transition target state '" + tr.target + "' on event '" + tr.event + "'",
+              "Declare 'state " + tr.target + "' or fix the target name"
+            )
+          )
+        }
+      }
+      if st.children.len > 0 {
+        validateStateTargets(chk, st.children)
+      }
+    }
+  }
+
+  fn checkExpr(var chk: Checker, e: record, inPureFn: bool, fnName: str, localVars: list) {
+    if e == null { return }
+    k = e.kind
+    if k == ast.ExprKind.Call {
+      callee = e.callee
+      if callee != null && callee.kind == ast.ExprKind.Prop {
+        obj = callee.obj
+        if obj != null && obj.kind == ast.ExprKind.Ident && isCapNamespace(obj.name) && !listHas(localVars, obj.name) {
+          cap = obj.name
+          if inPureFn {
+            chk.diagnostics.push(
+              ast.Diagnostic.error(
+                e.line, 1,
+                "Pure function '" + fnName + "' cannot invoke capability '" + cap + "." + callee.prop + "'",
+                "Remove 'pure' or move the capability call outside '" + fnName + "'"
+              )
+            )
+          } else if !listHas(chk.declaredCaps, cap) {
+            chk.diagnostics.push(
+              ast.Diagnostic.error(
+                e.line, 1,
+                "Capability '" + cap + "' is used without 'use " + cap + "' declaration",
+                "Add 'use " + cap + "' at the top of the file"
+              )
+            )
+          }
+        }
+      }
+      checkExpr(chk, callee, inPureFn, fnName, localVars)
+      for i in 0..e.args.len {
+        checkExpr(chk, e.args[i], inPureFn, fnName, localVars)
+      }
+    } else if k == ast.ExprKind.Binary || k == ast.ExprKind.Pipe {
+      checkExpr(chk, e.left, inPureFn, fnName, localVars)
+      checkExpr(chk, e.right, inPureFn, fnName, localVars)
+    } else if k == ast.ExprKind.Unary {
+      checkExpr(chk, e.operand, inPureFn, fnName, localVars)
+    } else if k == ast.ExprKind.Prop {
+      checkExpr(chk, e.obj, inPureFn, fnName, localVars)
+    } else if k == ast.ExprKind.Index {
+      checkExpr(chk, e.obj, inPureFn, fnName, localVars)
+      checkExpr(chk, e.idx, inPureFn, fnName, localVars)
+    } else if k == ast.ExprKind.List {
+      for i in 0..e.items.len {
+        checkExpr(chk, e.items[i], inPureFn, fnName, localVars)
+      }
+    } else if k == ast.ExprKind.Match {
+      checkExpr(chk, e.subject, inPureFn, fnName, localVars)
+      for i in 0..e.arms.len {
+        arm = e.arms[i]
+        checkExpr(chk, arm.body, inPureFn, fnName, localVars)
+      }
+    }
+  }
+
+  fn checkStmts(var chk: Checker, stmts: list, inPureFn: bool, fnName: str, localVars: list) {
+    for i in 0..stmts.len {
+      s = stmts[i]
+      sk = s.kind
+      if sk == ast.StmtKind.Return {
+        if s.val != null { checkExpr(chk, s.val, inPureFn, fnName, localVars) }
+      } else if sk == ast.StmtKind.Assign {
+        checkExpr(chk, s.val, inPureFn, fnName, localVars)
+        if !listHas(localVars, s.name) { localVars.push(s.name) }
+      } else if sk == ast.StmtKind.Expr {
+        checkExpr(chk, s.expr, inPureFn, fnName, localVars)
+      } else if sk == ast.StmtKind.If {
+        checkExpr(chk, s.cond, inPureFn, fnName, localVars)
+        checkStmts(chk, s.thenBody, inPureFn, fnName, localVars)
+        checkStmts(chk, s.elseBody, inPureFn, fnName, localVars)
+      } else if sk == ast.StmtKind.While {
+        checkExpr(chk, s.cond, inPureFn, fnName, localVars)
+        checkStmts(chk, s.body, inPureFn, fnName, localVars)
+      } else if sk == ast.StmtKind.For {
+        checkExpr(chk, s.start, inPureFn, fnName, localVars)
+        checkExpr(chk, s.end, inPureFn, fnName, localVars)
+        if !listHas(localVars, s.iterVar) { localVars.push(s.iterVar) }
+        checkStmts(chk, s.body, inPureFn, fnName, localVars)
+      } else if sk == ast.StmtKind.Transition {
+        if !listHas(chk.knownStates, s.target) {
+          chk.diagnostics.push(
+            ast.Diagnostic.error(
+              s.line, 1,
+              "Unknown transition target state '" + s.target + "'",
+              "Declare 'state " + s.target + "'"
+            )
+          )
+        }
+      }
+    }
+  }
+
+  fn Checker.new {
+    return Checker { prog, diagnostics: [], declaredCaps: [], knownStates: [], knownFns: [] }
+  }
+
+  fn Checker.error.count {
+    n = 0
+    for i in 0..self.diagnostics.len {
+      if self.diagnostics[i].severity == "error" { n += 1 }
+    }
+    return n
+  }
+
+  fn Checker.run {
+    // 1. Copy parser errors
+    for i in 0..self.prog.errors.len {
+      self.diagnostics.push(self.prog.errors[i])
+    }
+
+    // 2. Collect declared capabilities
+    for i in 0..self.prog.uses.len {
+      self.declaredCaps.push(self.prog.uses[i])
+    }
+
+    // 3. Collect functions and detect duplicates (ignoring unit interface/impl pairs)
+    for i in 0..self.prog.fns.len {
+      f = self.prog.fns[i]
+      if !listHas(self.knownFns, f.name) {
+        self.knownFns.push(f.name)
+      } else if f.body.len > 0 && self.prog.unitName.len == 0 {
+        self.diagnostics.push(
+          ast.Diagnostic.error(f.line, 1, "Duplicate function declaration '" + f.name + "'", "Rename or remove duplicate fn")
+        )
+      }
+    }
+
+    // 4. Collect compound statechart hierarchy and validate all transitions/history
+    collectStates(self, self.prog.states, "")
+    validateStateTargets(self, self.prog.states)
+
+    // 5. Check function bodies & top-level statements
+    for i in 0..self.prog.fns.len {
+      f = self.prog.fns[i]
+      if f.body.len > 0 {
+        fLocs = []
+        for pi in 0..f.params.len { fLocs.push(f.params[pi].name) }
+        if f.omittedSig && self.prog.ifaceFns != null {
+          for ii in 0..self.prog.ifaceFns.len {
+            sf = self.prog.ifaceFns[ii]
+            if sf.name == f.name {
+              for pi in 0..sf.params.len { fLocs.push(sf.params[pi].name) }
+            }
+          }
+        }
+        checkStmts(self, f.body, f.isPure, f.name, fLocs)
+      }
+    }
+    checkStmts(self, self.prog.topStmts, false, "<top>", [])
+
+    errCount = self.error.count()
+    return {
+      ok: errCount == 0,
+      errorCount: errCount,
+      diagnostics: self.diagnostics,
+      capabilities: self.declaredCaps,
+      knownStates: self.knownStates,
+      knownFns: self.knownFns,
+      summary: self.prog.summary
+    }
+  }
+
+  fn check.source {
+    parsed = parser.parse.source(src)
+    chk = Checker.new(parsed.prog)
+    report = chk.run()
+    return {
+      ok: report.ok,
+      errorCount: report.errorCount,
+      diagnostics: report.diagnostics,
+      capabilities: report.capabilities,
+      knownStates: report.knownStates,
+      knownFns: report.knownFns,
+      summary: report.summary,
+      tokenCount: parsed.tokenCount,
+      lineCount: parsed.lineCount,
+      simdChunks: parsed.simdChunks,
+      prog: parsed.prog
+    }
+  }
+}

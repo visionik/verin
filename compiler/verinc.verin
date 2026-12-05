@@ -1,0 +1,293 @@
+/// Verin Self-Hosted Compiler CLI (`compiler/verinc.verin`).
+/// Compiles itself and other Verin 0.9.1 programs into standalone native LLVM binaries
+/// (`verinc build`) or executable WebAssembly bytecode (`verinc compile`) with zero
+/// Node.js or TypeScript at runtime.
+use os, fs, pty, proc
+use ./lexer as lex
+use ./parser as parser
+use ./checker as checker
+use ./wasm_emit as wasm_emit
+use ./modules as modules
+use ./docopt as docopt
+use ./light_oop as light_oop
+use ./llvm_emit as llvm_emit
+
+grammar VerincCli : docopt <<<docopt
+verinc - Self-hosted Verin 0.9.1 compiler spike (stage-3 bootstrap).
+
+Usage:
+  verinc lex <file> [--json]
+  verinc parse <file> [--json]
+  verinc check <file> [--json]
+  verinc compile <file> [-o=<out: str>] [--hex]
+  verinc build <file> [-o=<out: str>] [--emit-ll=<ll: str>] [--allow-cap=<caps: str>] [--runtime-dir=<dir: str>]
+  verinc bench <file> [--iters=<n: int>] [--compact]
+  verinc self-test
+  verinc (-h | --help)
+
+Options:
+  -o=<out: str>           Output file path (.wasm or native binary)
+  --emit-ll=<ll: str>     Write emitted LLVM IR to path
+  --allow-cap=<caps: str> Comma-separated native POSIX capabilities (os,fs,net,proc)
+  --runtime-dir=<dir: str> Path to Verin C11 runtime directory [default: runtime]
+  --iters=<n: int>        Benchmark iterations [default: 50]
+  --compact               Use zero-allocation SoA i32[] SIMD lexer
+  --json                  Emit compact JSON summary
+  --hex                   Print emitted .wasm bytecode as hex
+  -h --help               Show this help message
+docopt>>>
+
+fn runSelfTest(): record {
+  sample = <<<sample
+pure fn fib(n: int): int {
+  if n <= 1 { return n }
+  return fib(n - 1) + fib(n - 2)
+}
+
+pure fn classify(code: int): int {
+  return match code {
+    200, 201, 204 => 1
+    401, 403 => 2
+    _ => 0
+  }
+}
+
+pure fn sumRange(n: int): int {
+  acc = 0
+  for i in 1..=n {
+    acc += i
+  }
+  return acc
+}
+sample>>>
+  res = wasm_emit.compile.source(sample)
+  pty.writeln("verinc self-test: ok=" + str(res.ok) + " fns=" + str(res.fnNames.len) + " wasmBytes=" + str(res.byteLength) + " tokens=" + str(res.tokenCount))
+  return {
+    ok: res.ok,
+    fnNames: res.fnNames,
+    byteLength: res.byteLength,
+    hex: res.hex,
+    tokenCount: res.tokenCount,
+    lineCount: res.lineCount
+  }
+}
+
+fn listHas(xs: list, needle: str): bool {
+  for i in 0..xs.len {
+    if xs[i] == needle { return true }
+  }
+  return false
+}
+
+fn runBuild(filePath: str, outBin: any, emitLlPath: any, allowCapStr: any, rtDirVal: any): int {
+  rtDir = "runtime"
+  if rtDirVal != null && str(rtDirVal).len > 0 { rtDir = str(rtDirVal) }
+
+  graph = modules.load.graph(filePath)
+  if !graph.ok {
+    for i in 0..graph.errors.len {
+      d = graph.errors[i]
+      pty.writeln(d.severity + " (" + str(d.line) + ":" + str(d.col) + "): " + d.message)
+    }
+    return 1
+  }
+
+  lo = light_oop.lower.graph(graph)
+  if !lo.ok {
+    for i in 0..lo.errors.len {
+      d = lo.errors[i]
+      pty.writeln(d.severity + " (" + str(d.line) + ":" + str(d.col) + "): " + d.message)
+    }
+    return 1
+  }
+
+  // If target program uses `grammar : docopt` without importing compiler/docopt.verin, merge docopt unit automatically
+  if lo.usedDocopt && lo.fnMeta["docopt__runtime__parse"] == null {
+    docGraph = modules.load.graph(rtDir + "/../compiler/docopt.verin")
+    if docGraph.ok {
+      mergedMods = []
+      for i in 0..docGraph.modules.len { mergedMods.push(docGraph.modules[i]) }
+      for i in 0..graph.modules.len {
+        already = false
+        for j in 0..mergedMods.len {
+          if mergedMods[j].path == graph.modules[i].path { already = true; break }
+        }
+        if !already { mergedMods.push(graph.modules[i]) }
+      }
+      lo = light_oop.lower.graph({ ok: true, errors: [], modules: mergedMods })
+    }
+  }
+
+  ll = llvm_emit.emit.module(lo)
+
+  llOut = ""
+  if emitLlPath != null && str(emitLlPath).len > 0 {
+    llOut = str(emitLlPath)
+    fs.write(llOut, ll)
+  }
+
+  hasOutBin = outBin != null && str(outBin).len > 0
+  if !hasOutBin {
+    if llOut.len > 0 {
+      pty.writeln("EMITTED " + filePath + " -> " + llOut + " (" + str(ll.len) + " bytes, modules=" + str(lo.moduleCount) + ", fns=" + str(lo.fns.len) + ")")
+    } else {
+      pty.writeln(ll)
+    }
+    return 0
+  }
+
+  outPath = str(outBin)
+  llWork = llOut.len > 0 ? llOut : outPath + ".ll"
+  if llOut.len == 0 { fs.write(llWork, ll) }
+  drvPath = outPath + ".driver.c"
+  fs.write(drvPath, llvm_emit.emit.driver.c())
+
+  // Determine POSIX capability macros
+  granted = []
+  if allowCapStr != null && str(allowCapStr).len > 0 {
+    parts = str(allowCapStr).split(",")
+    for i in 0..parts.len {
+      p = parts[i].trim()
+      if p.len > 0 { granted.push(p) }
+    }
+  } else {
+    for i in 0..lo.caps.len { granted.push(lo.caps[i]) }
+  }
+
+  capFlags = []
+  capMask = 0
+  if listHas(granted, "os") { capFlags.push("-DVERIN_CAP_OS=1"); capMask += 1 }
+  if listHas(granted, "fs") { capFlags.push("-DVERIN_CAP_FS=1"); capMask += 2 }
+  if listHas(granted, "net") { capFlags.push("-DVERIN_CAP_NET=1"); capMask += 4 }
+  if listHas(granted, "proc") { capFlags.push("-DVERIN_CAP_PROC=1"); capMask += 8 }
+  capFlags.push("-DVERIN_POSIX_CAP_MASK=" + str(capMask) + "u")
+
+  clangArgs = ["-O2", "-Wno-override-module", "-I" + rtDir]
+  for i in 0..capFlags.len { clangArgs.push(capFlags[i]) }
+  clangArgs.push(llWork)
+  clangArgs.push(drvPath)
+  clangArgs.push(rtDir + "/verin_rt.c")
+  clangArgs.push(rtDir + "/verin_posix.c")
+  clangArgs.push("-lm")
+  clangArgs.push("-o")
+  clangArgs.push(outPath)
+
+  res = proc.exec("clang", clangArgs)
+  if !res.ok {
+    pty.writeln("clang failed (code=" + str(res.code) + "):\n" + str(res.stderr))
+    return 1
+  }
+  pty.writeln("BUILT " + filePath + " -> " + outPath + " (modules=" + str(lo.moduleCount) + ", fns=" + str(lo.fns.len) + ", llBytes=" + str(ll.len) + ")")
+  return 0
+}
+
+parsed = os.args() |> parse(VerincCli)
+
+if parsed.help {
+  pty.writeln(parsed.helpText)
+  return 0
+}
+
+if !parsed.ok {
+  pty.writeln("Error: " + parsed.error)
+  return 1
+}
+
+if parsed.sub == "self-test" {
+  st = runSelfTest()
+  return st.ok ? 0 : 1
+}
+
+filePath = parsed.named.file
+
+if parsed.sub == "build" {
+  return runBuild(filePath, parsed.flags.o, parsed.flags["emit-ll"], parsed.flags["allow-cap"], parsed.flags["runtime-dir"])
+}
+
+src = fs.read(filePath).text
+
+result = match parsed.sub {
+  "lex" => {
+    lx = lex.Lexer.new(src)
+    toks = lx.tokenize()
+    lines = lex.count.lines(src)
+    chunks = lx.get.simd.chunks()
+    if parsed.flags.json {
+      pty.writeln(json.encode({ ok: true, file: filePath, bytes: src.len, lines, tokens: toks.len, simdChunks: chunks }))
+    } else {
+      pty.writeln("LEX " + filePath + ": " + str(toks.len) + " tokens, " + str(lines) + " lines, " + str(chunks) + " SIMD chunks")
+    }
+    0
+  }
+  "parse" => {
+    p = parser.parse.source(src)
+    s = p.prog.summary
+    if parsed.flags.json {
+      pty.writeln(json.encode({ ok: p.prog.errors.len == 0, file: filePath, tokens: p.tokenCount, lines: p.lineCount, summary: s }))
+    } else {
+      pty.writeln("PARSE " + filePath + ": fns=" + str(s.fnCount) + " structs=" + str(s.structCount) + " enums=" + str(s.enumCount) + " states=" + str(s.stateCount) + " (compound=" + str(s.compoundStateCount) + ") grammars=" + str(s.grammarCount))
+    }
+    p.prog.errors.len == 0 ? 0 : 1
+  }
+  "check" => {
+    chk = checker.check.source(src)
+    if parsed.flags.json {
+      pty.writeln(json.encode({ ok: chk.ok, file: filePath, errors: chk.errorCount, fns: chk.knownFns.len, states: chk.knownStates.len, caps: chk.capabilities }))
+    } else if chk.ok {
+      pty.writeln("OK " + filePath + " (fns=" + str(chk.knownFns.len) + ", states=" + str(chk.knownStates.len) + ", tokens=" + str(chk.tokenCount) + ", simdChunks=" + str(chk.simdChunks) + ")")
+    } else {
+      for i in 0..chk.diagnostics.len {
+        d = chk.diagnostics[i]
+        pty.writeln(d.severity + " (" + str(d.line) + ":" + str(d.col) + "): " + d.message)
+      }
+    }
+    chk.ok ? 0 : 1
+  }
+  "compile" => {
+    res = wasm_emit.compile.source(src)
+    if !res.ok {
+      for i in 0..res.diagnostics.len {
+        d = res.diagnostics[i]
+        pty.writeln(d.severity + " (" + str(d.line) + ":" + str(d.col) + "): " + d.message)
+      }
+      1
+    } else {
+      outFile = parsed.flags.o
+      if outFile != null && outFile.len > 0 {
+        fs.write(outFile, res.rawBytes)
+        pty.writeln("COMPILED " + filePath + " -> " + outFile + " (" + str(res.byteLength) + " bytes, exports=" + str(res.fnNames.len) + ")")
+      } else if parsed.flags.hex {
+        pty.writeln(res.hex)
+      } else {
+        pty.writeln("COMPILED " + filePath + " (" + str(res.byteLength) + " bytes, exports=" + str(res.fnNames.len) + ")")
+      }
+      0
+    }
+  }
+  "bench" => {
+    iters = parsed.flags.iters
+    if iters <= 0 { iters = 50 }
+    totalTokens = 0
+    totalLines = 0
+    if parsed.flags.compact {
+      for i in 0..iters {
+        cr = lex.tokenize.compact(src)
+        totalTokens += cr.count
+        totalLines += cr.lines
+      }
+      pty.writeln("BENCH-COMPACT " + filePath + ": iters=" + str(iters) + " bytes=" + str(src.len) + " totalTokens=" + str(totalTokens) + " totalLines=" + str(totalLines))
+    } else {
+      for i in 0..iters {
+        lx = lex.Lexer.new(src)
+        toks = lx.tokenize()
+        totalTokens += toks.len
+        totalLines += lex.count.lines(src)
+      }
+      pty.writeln("BENCH " + filePath + ": iters=" + str(iters) + " bytes=" + str(src.len) + " totalTokens=" + str(totalTokens) + " totalLines=" + str(totalLines))
+    }
+    0
+  }
+  _ => 1
+}
+
+return result

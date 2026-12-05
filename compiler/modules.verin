@@ -1,0 +1,149 @@
+/// Verin Self-Hosted Compiler: Recursive Multi-File Module Loader (`unit modules`).
+/// Loads `use ./relpath [as alias]` dependency graphs in topological (dependency-first)
+/// order with diamond-import deduplication and clean path normalization.
+unit modules
+
+use fs
+use ./parser as parser
+use ./ast as ast
+
+interface {
+  /// Extract parent directory of a POSIX file path (`"a/b/c.verin"` -> `"a/b"`).
+  pure fn path.dir(p: str): str
+
+  /// Extract basename without `.verin` extension (`"a/b/lexer.verin"` -> `"lexer"`).
+  pure fn path.stem(p: str): str
+
+  /// Resolve a relative import (`"./lexer"`, `"../foo"`) against a base directory.
+  pure fn path.resolve.rel(baseDir: str, rel: str): str
+
+  /// Load an entry `.verin` file and all transitive relative unit imports in topological order.
+  fn load.graph(entryPath: str): record
+}
+
+impl {
+  pure fn lastSlash(s: str): int {
+    i = s.len - 1
+    while i >= 0 {
+      if s.byte(i) == 47 { return i }
+      i -= 1
+    }
+    return -1
+  }
+
+  fn path.dir {
+    idx = lastSlash(p)
+    if idx < 0 { return "." }
+    if idx == 0 { return "/" }
+    return p.slice(0, idx)
+  }
+
+  fn path.stem {
+    idx = lastSlash(p)
+    base = idx >= 0 ? p.slice(idx + 1, p.len) : p
+    if base.ends(".verin") {
+      return base.slice(0, base.len - 6)
+    }
+    if base.ends(".st") {
+      return base.slice(0, base.len - 3)
+    }
+    return base
+  }
+
+  pure fn normPath(raw: str): str {
+    isAbs = raw.len > 0 && raw.byte(0) == 47
+    parts = raw.split("/")
+    stack = []
+    for i in 0..parts.len {
+      seg = parts[i]
+      if seg.len == 0 || seg == "." { continue }
+      if seg == ".." {
+        if stack.len > 0 && stack[stack.len - 1] != ".." {
+          next = []
+          for j in 0..stack.len - 1 { next.push(stack[j]) }
+          stack = next
+        } else if !isAbs {
+          stack.push("..")
+        }
+      } else {
+        stack.push(seg)
+      }
+    }
+    sb = str.builder()
+    if isAbs { sb.push("/") }
+    for i in 0..stack.len {
+      if i > 0 { sb.push("/") }
+      sb.push(stack[i])
+    }
+    res = sb.str()
+    if res.len == 0 { return "." }
+    return res
+  }
+
+  fn path.resolve.rel {
+    combined = baseDir == "." ? rel : baseDir + "/" + rel
+    norm = normPath(combined)
+    if norm.ends(".verin") || norm.ends(".st") { return norm }
+    return norm + ".verin"
+  }
+
+  pure fn listHasStr(xs: list, s: str): bool {
+    for i in 0..xs.len {
+      if xs[i] == s { return true }
+    }
+    return false
+  }
+
+  fn loadRec(filePath: str, visited: list, modulesOut: list, errors: list): str {
+    canon = normPath(filePath)
+    if listHasStr(visited, canon) {
+      // Find already loaded unit name
+      for i in 0..modulesOut.len {
+        if modulesOut[i].path == canon { return modulesOut[i].unitName }
+      }
+      return path.stem(canon)
+    }
+    visited.push(canon)
+
+    src = fs.read(canon).text
+    parsed = parser.parse.source(src)
+    prog = parsed.prog
+    for i in 0..prog.errors.len {
+      errors.push(prog.errors[i])
+    }
+
+    dir = path.dir(canon)
+    importLinks = []
+    for i in 0..prog.imports.len {
+      imp = prog.imports[i]
+      targetPath = path.resolve.rel(dir, imp.path)
+      targetUnit = loadRec(targetPath, visited, modulesOut, errors)
+      aliasName = imp.alias.len > 0 ? imp.alias : (targetUnit.len > 0 ? targetUnit : path.stem(targetPath))
+      importLinks.push({ alias: aliasName, targetPath, targetUnit })
+    }
+
+    uName = prog.unitName.len > 0 ? prog.unitName : ""
+    modulesOut.push({
+      path: canon,
+      unitName: uName,
+      prog,
+      importLinks,
+      tokenCount: parsed.tokenCount,
+      lineCount: parsed.lineCount,
+      simdChunks: parsed.simdChunks
+    })
+    return uName.len > 0 ? uName : path.stem(canon)
+  }
+
+  fn load.graph {
+    visited = []
+    modulesOut = []
+    errors = []
+    _rootUnit = loadRec(entryPath, visited, modulesOut, errors)
+    return {
+      ok: errors.len == 0,
+      errors,
+      modules: modulesOut
+    }
+  }
+}

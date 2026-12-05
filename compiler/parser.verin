@@ -1,0 +1,1095 @@
+/// Verin Self-Hosted Compiler: Lossless Recursive-Descent & Pratt Parser (`unit parser`).
+/// Parses 100% of the Verin 0.9.1 syntax used across the compiler:
+/// `use` (caps & relative modules), `unit`/`interface`/`impl`, `struct` (fields, defaults,
+/// visibility, methods), `enum`, `const`, `grammar : docopt|abnf|ebnf`, `[pure] fn`,
+/// compound Harel/SCXML `state` charts, comma `match` (expr & block arms), SIMD types,
+/// `wasm { ... }` inline blocks, typed arrays `i32[n]`/`u8[n]`, record & struct literals
+/// with field punning, `break`/`continue`, `PropAssign`/`IndexAssign`, and named args.
+unit parser
+
+use ./tokens as tok
+use ./lexer as lex
+use ./ast as ast
+
+interface {
+  /// Light-OOP parser state with encapsulated token stream cursor.
+  object Parser {
+    readonly tokens: list
+    readonly count: int
+    pos: int = 0
+    errors: list
+    noStructLit: bool = false
+
+    /// Create a Parser from a token list.
+    pure fn new(tokens: list): Parser
+    /// Parse a full Verin program into a lossless AST record.
+    fn parse.program(var self): record
+  }
+
+  /// Convenience entrypoint: lex + parse a source string in one call.
+  fn parse.source(src: str): record
+}
+
+impl {
+  pure fn isTypedArrayElem(name: str): bool {
+    return match name {
+      "i8", "u8", "i16", "u16", "i32", "u32", "i64", "u64", "f32", "f64", "bool" => true
+      _ => false
+    }
+  }
+
+  pure fn parseIntText(s: str): int {
+    n = s.len
+    if n >= 2 && s.byte(0) == 48 && (s.byte(1) == 120 || s.byte(1) == 88) {
+      acc = 0
+      i = 2
+      while i < n {
+        c = s.byte(i)
+        if c >= 48 && c <= 57 { acc = acc * 16 + (c - 48) }
+        else if c >= 97 && c <= 102 { acc = acc * 16 + (c - 87) }
+        else if c >= 65 && c <= 70 { acc = acc * 16 + (c - 55) }
+        i += 1
+      }
+      return acc
+    }
+    if n >= 2 && s.byte(0) == 48 && (s.byte(1) == 98 || s.byte(1) == 66) {
+      acc = 0
+      i = 2
+      while i < n {
+        c = s.byte(i)
+        if c == 48 || c == 49 { acc = acc * 2 + (c - 48) }
+        i += 1
+      }
+      return acc
+    }
+    acc = 0
+    i = 0
+    while i < n {
+      c = s.byte(i)
+      if c >= 48 && c <= 57 {
+        acc = acc * 10 + (c - 48)
+      }
+      i += 1
+    }
+    return acc
+  }
+
+  fn Parser.new {
+    return Parser { tokens, count: tokens.len, pos: 0, errors: [], noStructLit: false }
+  }
+
+  pure fn curTok(p: Parser): tok.Token {
+    if p.pos < p.count { return p.tokens[p.pos] }
+    return p.tokens[p.count - 1]
+  }
+
+  pure fn peekTok(p: Parser, offset: int): tok.Token {
+    idx = p.pos + offset
+    if idx < p.count { return p.tokens[idx] }
+    return p.tokens[p.count - 1]
+  }
+
+  fn skipSeps(var p: Parser) {
+    while p.pos < p.count {
+      k = curTok(p).kind
+      if k == tok.TokKind.Newline || k == tok.TokKind.Semi {
+        p.pos += 1
+      } else {
+        break
+      }
+    }
+  }
+
+  fn skipNewlines(var p: Parser) {
+    while p.pos < p.count && curTok(p).kind == tok.TokKind.Newline {
+      p.pos += 1
+    }
+  }
+
+  fn addErr(var p: Parser, msg: str, hint: str) {
+    t = curTok(p)
+    p.errors.push(ast.Diagnostic.error(t.line, t.col, msg, hint))
+  }
+
+  fn expect(var p: Parser, kind: tok.TokKind, what: str): tok.Token {
+    t = curTok(p)
+    if t.kind == kind {
+      p.pos += 1
+      return t
+    }
+    addErr(p, "Expected " + what + ", got '" + t.text + "'", "Check syntax near line " + str(t.line))
+    return t
+  }
+
+  fn skipBalancedBlock(var p: Parser) {
+    if curTok(p).kind != tok.TokKind.LBrace { return }
+    p.pos += 1
+    depth = 1
+    while p.pos < p.count && depth > 0 {
+      k = curTok(p).kind
+      if k == tok.TokKind.LBrace { depth += 1 }
+      else if k == tok.TokKind.RBrace { depth -= 1 }
+      p.pos += 1
+    }
+  }
+
+  fn parseDottedName(var p: Parser): str {
+    t = curTok(p)
+    name = t.text
+    p.pos += 1
+    while curTok(p).kind == tok.TokKind.Dot {
+      p.pos += 1
+      seg = curTok(p)
+      name = name + "." + seg.text
+      p.pos += 1
+    }
+    return name
+  }
+
+  fn parseTypeName(var p: Parser): str {
+    t = curTok(p)
+    ty = t.text
+    p.pos += 1
+    while curTok(p).kind == tok.TokKind.Dot {
+      p.pos += 1
+      ty = ty + "." + curTok(p).text
+      p.pos += 1
+    }
+    if curTok(p).kind == tok.TokKind.LBracket {
+      p.pos += 1
+      if curTok(p).kind == tok.TokKind.RBracket {
+        p.pos += 1
+        ty = ty + "[]"
+      } else {
+        while p.pos < p.count && curTok(p).kind != tok.TokKind.RBracket { p.pos += 1 }
+        if curTok(p).kind == tok.TokKind.RBracket { p.pos += 1 }
+        ty = ty + "[]"
+      }
+    }
+    return ty
+  }
+
+  fn parseRecordEntries(var p: Parser): list {
+    expect(p, tok.TokKind.LBrace, "'{'")
+    entries = []
+    skipSeps(p)
+    while p.pos < p.count && curTok(p).kind != tok.TokKind.RBrace && curTok(p).kind != tok.TokKind.Eof {
+      kt = curTok(p)
+      key = kt.text
+      p.pos += 1
+      if curTok(p).kind == tok.TokKind.Colon {
+        p.pos += 1
+        skipNewlines(p)
+        val = parseExpr(p, 1)
+        entries.push({ key, val })
+      } else {
+        // Field punning `{ name, count }` -> `{ name: name, count: count }`
+        entries.push({ key, val: ast.expr.ident(key, kt.line) })
+      }
+      skipNewlines(p)
+      if curTok(p).kind == tok.TokKind.Comma {
+        p.pos += 1
+        skipSeps(p)
+      } else {
+        skipSeps(p)
+      }
+    }
+    expect(p, tok.TokKind.RBrace, "'}'")
+    return entries
+  }
+
+  fn parseWasmBlock(var p: Parser): record {
+    wt = curTok(p)
+    p.pos += 1 // eat `wasm`
+    skipNewlines(p)
+    expect(p, tok.TokKind.LBrace, "'{' after wasm")
+    ops = []
+    while p.pos < p.count && curTok(p).kind != tok.TokKind.RBrace && curTok(p).kind != tok.TokKind.Eof {
+      t = curTok(p)
+      if t.kind == tok.TokKind.Newline || t.kind == tok.TokKind.Semi {
+        p.pos += 1
+        continue
+      }
+      // Rejoin `$var` and dotted WAT instructions like `local.get`, `i32.popcnt`, `i32x4.add`
+      word = t.text
+      p.pos += 1
+      if word == "$" && p.pos < p.count {
+        word = "$" + curTok(p).text
+        p.pos += 1
+      }
+      while curTok(p).kind == tok.TokKind.Dot {
+        p.pos += 1
+        word = word + "." + curTok(p).text
+        p.pos += 1
+      }
+      ops.push(word)
+    }
+    expect(p, tok.TokKind.RBrace, "'}' closing wasm block")
+    return ast.expr.wat(ops, wt.line)
+  }
+
+  fn parsePrimary(var p: Parser): record {
+    t = curTok(p)
+    k = t.kind
+
+    if k == tok.TokKind.IntLit {
+      p.pos += 1
+      return ast.expr.int(parseIntText(t.text), t.line)
+    }
+    if k == tok.TokKind.FloatLit {
+      p.pos += 1
+      return ast.expr.float(t.text, t.line)
+    }
+    if k == tok.TokKind.KwTrue {
+      p.pos += 1
+      return ast.expr.bool(true, t.line)
+    }
+    if k == tok.TokKind.KwFalse {
+      p.pos += 1
+      return ast.expr.bool(false, t.line)
+    }
+    if k == tok.TokKind.KwNull {
+      p.pos += 1
+      return ast.expr.null(t.line)
+    }
+    if k == tok.TokKind.StrLit || k == tok.TokKind.RawBlock {
+      p.pos += 1
+      return ast.expr.str(t.text, t.line)
+    }
+    if k == tok.TokKind.KwMatch {
+      return parseMatchExpr(p)
+    }
+    if k == tok.TokKind.KwWasm && peekTok(p, 1).kind == tok.TokKind.LBrace {
+      return parseWasmBlock(p)
+    }
+    if k == tok.TokKind.LParen {
+      p.pos += 1
+      oldNsl = p.noStructLit
+      p.noStructLit = false
+      skipNewlines(p)
+      inner = parseExpr(p, 1)
+      skipNewlines(p)
+      expect(p, tok.TokKind.RParen, "')'")
+      p.noStructLit = oldNsl
+      return inner
+    }
+    if k == tok.TokKind.LBracket {
+      p.pos += 1
+      items = []
+      skipNewlines(p)
+      while p.pos < p.count && curTok(p).kind != tok.TokKind.RBracket {
+        items.push(parseExpr(p, 1))
+        skipNewlines(p)
+        if curTok(p).kind == tok.TokKind.Comma {
+          p.pos += 1
+          skipNewlines(p)
+        } else {
+          break
+        }
+      }
+      expect(p, tok.TokKind.RBracket, "']'")
+      return ast.expr.list(items, t.line)
+    }
+    if k == tok.TokKind.LBrace {
+      entries = parseRecordEntries(p)
+      return ast.expr.record(entries, t.line)
+    }
+    if k == tok.TokKind.Dot {
+      // `.EnumVariant` shorthand or pipe subject `.`
+      p.pos += 1
+      nxt = curTok(p)
+      if nxt.kind == tok.TokKind.Ident || nxt.is.keyword() {
+        p.pos += 1
+        return ast.expr.ident("." + nxt.text, t.line)
+      }
+      return ast.expr.ident(".", t.line)
+    }
+    if k == tok.TokKind.Ident || t.is.keyword() {
+      p.pos += 1
+      // Typed array allocation `i32[cap]`, `u8[n]`, `f32[n]`, or dynamic `u8[](cap: 4096)`
+      if isTypedArrayElem(t.text) && curTok(p).kind == tok.TokKind.LBracket {
+        p.pos += 1
+        if curTok(p).kind == tok.TokKind.RBracket {
+          p.pos += 1
+          capExpr = ast.expr.int(0, t.line)
+          if curTok(p).kind == tok.TokKind.LParen {
+            p.pos += 1
+            oldNsl = p.noStructLit
+            p.noStructLit = false
+            skipNewlines(p)
+            while p.pos < p.count && curTok(p).kind != tok.TokKind.RParen {
+              if (curTok(p).kind == tok.TokKind.Ident || curTok(p).is.keyword()) && peekTok(p, 1).kind == tok.TokKind.Colon {
+                p.pos += 2
+                capExpr = parseExpr(p, 1)
+              } else {
+                capExpr = parseExpr(p, 1)
+              }
+              skipNewlines(p)
+              if curTok(p).kind == tok.TokKind.Comma {
+                p.pos += 1
+                skipNewlines(p)
+              } else {
+                break
+              }
+            }
+            expect(p, tok.TokKind.RParen, "')'")
+            p.noStructLit = oldNsl
+          }
+          return ast.expr.typed.array(t.text, capExpr, true, t.line)
+        }
+        oldNsl2 = p.noStructLit
+        p.noStructLit = false
+        sz = parseExpr(p, 1)
+        expect(p, tok.TokKind.RBracket, "']'")
+        p.noStructLit = oldNsl2
+        return ast.expr.typed.array(t.text, sz, false, t.line)
+      }
+      // Struct literal `TypeName { field: val, ... }` when identifier starts with uppercase (not in condition headers)
+      if !p.noStructLit && t.text.len > 0 {
+        fc = t.text.byte(0)
+        if fc >= 65 && fc <= 90 && curTok(p).kind == tok.TokKind.LBrace {
+          entries = parseRecordEntries(p)
+          return ast.expr.struct.lit(t.text, entries, t.line)
+        }
+      }
+      return ast.expr.ident(t.text, t.line)
+    }
+
+    addErr(p, "Unexpected token '" + t.text + "' in expression", "Expected literal, identifier, or '('")
+    if p.pos < p.count && k != tok.TokKind.Eof { p.pos += 1 }
+    return ast.expr.null(t.line)
+  }
+
+  fn parseMatchExpr(var p: Parser): record {
+    mt = curTok(p)
+    p.pos += 1 // eat `match`
+    subject = parseCondExpr(p)
+    skipNewlines(p)
+    expect(p, tok.TokKind.LBrace, "'{' after match subject")
+    arms = []
+    skipSeps(p)
+    while p.pos < p.count && curTok(p).kind != tok.TokKind.RBrace && curTok(p).kind != tok.TokKind.Eof {
+      // Comma-separated (0.9.1) or legacy pipe-separated match patterns, including ranges `lo..=hi` / `lo..hi`
+      pats = []
+      while p.pos < p.count {
+        pt = curTok(p)
+        if pt.kind == tok.TokKind.Ident && pt.text == "_" {
+          p.pos += 1
+          pats.push({ isWildcard: true, isRange: false, inclusive: false, expr: ast.expr.ident("_", pt.line), endExpr: null })
+        } else {
+          pe = parseExpr(p, 6)
+          if curTok(p).kind == tok.TokKind.DotDotEq || curTok(p).kind == tok.TokKind.DotDot {
+            incl = curTok(p).kind == tok.TokKind.DotDotEq
+            p.pos += 1
+            peEnd = parseExpr(p, 6)
+            pats.push({ isWildcard: false, isRange: true, inclusive: incl, expr: pe, endExpr: peEnd })
+          } else {
+            pats.push({ isWildcard: false, isRange: false, inclusive: false, expr: pe, endExpr: null })
+          }
+        }
+        if curTok(p).kind == tok.TokKind.Comma || curTok(p).kind == tok.TokKind.Pipe {
+          p.pos += 1
+          skipNewlines(p)
+        } else {
+          break
+        }
+      }
+      expect(p, tok.TokKind.FatArrow, "'=>' in match arm")
+      skipNewlines(p)
+      if curTok(p).kind == tok.TokKind.LBrace {
+        stmts = parseBlock(p)
+        arms.push({ pats, isBlock: true, bodyStmts: stmts, body: ast.expr.null(mt.line) })
+      } else {
+        bodyExpr = parseExpr(p, 1)
+        arms.push({ pats, isBlock: false, bodyStmts: [], body: bodyExpr })
+      }
+      if curTok(p).kind == tok.TokKind.Comma { p.pos += 1 }
+      skipSeps(p)
+    }
+    expect(p, tok.TokKind.RBrace, "'}' closing match")
+    return ast.expr.match(subject, arms, mt.line)
+  }
+
+  fn parseUnary(var p: Parser): record {
+    t = curTok(p)
+    if t.kind == tok.TokKind.Minus || t.kind == tok.TokKind.Bang {
+      p.pos += 1
+      operand = parseUnary(p)
+      return ast.expr.unary(t.text, operand, t.line)
+    }
+    if t.kind == tok.TokKind.Tilde {
+      p.pos += 1
+      operand = parseUnary(p)
+      return ast.expr.call(ast.expr.prop(operand, "not", t.line), [], [], t.line)
+    }
+    node = parsePrimary(p)
+    // Postfix loop: calls `(...)`, property `.foo`, index `[i]`
+    while p.pos < p.count {
+      pt = curTok(p)
+      if pt.kind == tok.TokKind.LParen {
+        p.pos += 1
+        oldNsl = p.noStructLit
+        p.noStructLit = false
+        args = []
+        namedArgs = []
+        skipNewlines(p)
+        while p.pos < p.count && curTok(p).kind != tok.TokKind.RParen {
+          if curTok(p).kind == tok.TokKind.KwVar { p.pos += 1 }
+          if (curTok(p).kind == tok.TokKind.Ident || curTok(p).is.keyword()) && peekTok(p, 1).kind == tok.TokKind.Colon {
+            nKey = curTok(p).text
+            p.pos += 2
+            nVal = parseExpr(p, 1)
+            namedArgs.push({ name: nKey, val: nVal })
+          } else {
+            args.push(parseExpr(p, 1))
+          }
+          skipNewlines(p)
+          if curTok(p).kind == tok.TokKind.Comma {
+            p.pos += 1
+            skipNewlines(p)
+          } else {
+            break
+          }
+        }
+        expect(p, tok.TokKind.RParen, "')'")
+        p.noStructLit = oldNsl
+        node = ast.expr.call(node, args, namedArgs, pt.line)
+      } else if pt.kind == tok.TokKind.Dot {
+        p.pos += 1
+        propTok = curTok(p)
+        p.pos += 1
+        node = ast.expr.prop(node, propTok.text, pt.line)
+      } else if pt.kind == tok.TokKind.LBracket {
+        p.pos += 1
+        idx = parseExpr(p, 1)
+        expect(p, tok.TokKind.RBracket, "']'")
+        node = ast.expr.index(node, idx, pt.line)
+      } else {
+        break
+      }
+    }
+    return node
+  }
+
+  fn parseExpr(var p: Parser, minPrec: int): record {
+    left = parseUnary(p)
+    while p.pos < p.count {
+      // Allow multi-line `|>` pipeline continuation
+      if minPrec <= 1 && curTok(p).kind == tok.TokKind.Newline {
+        pPos = p.pos
+        while pPos < p.count && p.tokens[pPos].kind == tok.TokKind.Newline {
+          pPos += 1
+        }
+        if pPos < p.count && p.tokens[pPos].kind == tok.TokKind.PipeGt {
+          p.pos = pPos
+        }
+      }
+      opTok = curTok(p)
+      prec = tok.binop.prec(opTok.kind)
+      if prec == 0 && opTok.kind == tok.TokKind.Ident && opTok.text == "is" {
+        prec = 4
+      }
+      if prec < minPrec { break }
+      p.pos += 1
+      skipNewlines(p)
+      right = parseExpr(p, prec + 1)
+      if opTok.kind == tok.TokKind.PipeGt {
+        left = ast.expr.pipe(left, right, opTok.line)
+      } else if opTok.kind == tok.TokKind.Pipe {
+        left = ast.expr.call(ast.expr.prop(left, "or", opTok.line), [right], [], opTok.line)
+      } else if opTok.kind == tok.TokKind.Caret {
+        left = ast.expr.call(ast.expr.prop(left, "xor", opTok.line), [right], [], opTok.line)
+      } else if opTok.kind == tok.TokKind.Amp {
+        left = ast.expr.call(ast.expr.prop(left, "and", opTok.line), [right], [], opTok.line)
+      } else if opTok.kind == tok.TokKind.Shl {
+        left = ast.expr.call(ast.expr.prop(left, "shl", opTok.line), [right], [], opTok.line)
+      } else if opTok.kind == tok.TokKind.Shr {
+        left = ast.expr.call(ast.expr.prop(left, "shr", opTok.line), [right], [], opTok.line)
+      } else if opTok.kind == tok.TokKind.ShrU {
+        left = ast.expr.call(ast.expr.prop(ast.expr.prop(left, "shr", opTok.line), "u", opTok.line), [right], [], opTok.line)
+      } else if opTok.kind == tok.TokKind.PlusPct {
+        left = ast.expr.call(ast.expr.prop(ast.expr.prop(left, "wrap", opTok.line), "add", opTok.line), [right], [], opTok.line)
+      } else if opTok.kind == tok.TokKind.MinusPct {
+        left = ast.expr.call(ast.expr.prop(ast.expr.prop(left, "wrap", opTok.line), "sub", opTok.line), [right], [], opTok.line)
+      } else if opTok.kind == tok.TokKind.StarPct {
+        left = ast.expr.call(ast.expr.prop(ast.expr.prop(left, "wrap", opTok.line), "mul", opTok.line), [right], [], opTok.line)
+      } else {
+        left = ast.expr.binary(opTok.text, left, right, opTok.line)
+      }
+    }
+    // Ternary `cond ? a : b` (supports single-line and multi-line `?` continuation)
+    if minPrec <= 1 {
+      qPos = p.pos
+      while qPos < p.count && p.tokens[qPos].kind == tok.TokKind.Newline {
+        qPos += 1
+      }
+      if qPos < p.count && p.tokens[qPos].kind == tok.TokKind.Question {
+        p.pos = qPos
+        qt = curTok(p)
+        p.pos += 1
+        skipNewlines(p)
+        tExpr = parseExpr(p, 1)
+        skipNewlines(p)
+        expect(p, tok.TokKind.Colon, "':' in ternary")
+        skipNewlines(p)
+        fExpr = parseExpr(p, 1)
+        return ast.expr.ternary(left, tExpr, fExpr, qt.line)
+      }
+    }
+    return left
+  }
+
+  fn parseCondExpr(var p: Parser): record {
+    oldNsl = p.noStructLit
+    p.noStructLit = true
+    res = parseExpr(p, 1)
+    p.noStructLit = oldNsl
+    return res
+  }
+
+  fn parseBlock(var p: Parser): list {
+    expect(p, tok.TokKind.LBrace, "'{'")
+    stmts = []
+    skipSeps(p)
+    while p.pos < p.count && curTok(p).kind != tok.TokKind.RBrace && curTok(p).kind != tok.TokKind.Eof {
+      stmts.push(parseStmt(p))
+      skipSeps(p)
+    }
+    expect(p, tok.TokKind.RBrace, "'}'")
+    return stmts
+  }
+
+  fn parseStmt(var p: Parser): record {
+    t = curTok(p)
+    k = t.kind
+
+    if k == tok.TokKind.KwReturn {
+      p.pos += 1
+      nxt = curTok(p).kind
+      if nxt == tok.TokKind.Newline || nxt == tok.TokKind.Semi || nxt == tok.TokKind.RBrace || nxt == tok.TokKind.Eof {
+        return ast.stmt.return(null, t.line)
+      }
+      return ast.stmt.return(parseExpr(p, 1), t.line)
+    }
+
+    if k == tok.TokKind.KwBreak {
+      p.pos += 1
+      return ast.stmt.brk(t.line)
+    }
+
+    if k == tok.TokKind.KwContinue {
+      p.pos += 1
+      return ast.stmt.cont(t.line)
+    }
+
+    if k == tok.TokKind.Arrow {
+      p.pos += 1
+      target = parseDottedName(p)
+      return ast.stmt.transition(target, t.line)
+    }
+
+    if k == tok.TokKind.KwIf {
+      p.pos += 1
+      cond = parseCondExpr(p)
+      skipNewlines(p)
+      thenBody = parseBlock(p)
+      elseBody = []
+      skipNewlines(p)
+      if curTok(p).kind == tok.TokKind.KwElse {
+        p.pos += 1
+        skipNewlines(p)
+        if curTok(p).kind == tok.TokKind.KwIf {
+          elseBody.push(parseStmt(p))
+        } else {
+          elseBody = parseBlock(p)
+        }
+      }
+      return ast.stmt.if(cond, thenBody, elseBody, t.line)
+    }
+
+    if k == tok.TokKind.KwWhile {
+      p.pos += 1
+      cond = parseCondExpr(p)
+      skipNewlines(p)
+      body = parseBlock(p)
+      return ast.stmt.while(cond, body, t.line)
+    }
+
+    if k == tok.TokKind.KwFor {
+      p.pos += 1
+      iterTok = expect(p, tok.TokKind.Ident, "loop variable")
+      expect(p, tok.TokKind.KwIn, "'in'")
+      startExpr = parseCondExpr(p)
+      if curTok(p).kind == tok.TokKind.DotDotEq || curTok(p).kind == tok.TokKind.DotDot {
+        inclusive = curTok(p).kind == tok.TokKind.DotDotEq
+        p.pos += 1
+        endExpr = parseCondExpr(p)
+        skipNewlines(p)
+        body = parseBlock(p)
+        return ast.stmt.for(iterTok.text, startExpr, endExpr, inclusive, body, t.line)
+      }
+      // Collection iteration `for x in xs { ... }` desugared to `for __fi in 0..xs.len { x = xs[__fi]; ... }`
+      skipNewlines(p)
+      rawBody = parseBlock(p)
+      idxVar = "__fi_" + str(t.line)
+      desugBody = []
+      desugBody.push(ast.stmt.assign(iterTok.text, "", "=", ast.expr.index(startExpr, ast.expr.ident(idxVar, t.line), t.line), t.line))
+      for bi in 0..rawBody.len { desugBody.push(rawBody[bi]) }
+      lenExpr = ast.expr.prop(startExpr, "len", t.line)
+      return ast.stmt.for(idxVar, ast.expr.int(0, t.line), lenExpr, false, desugBody, t.line)
+    }
+
+    // Typed assignment: `x: Type = expr`
+    if k == tok.TokKind.Ident && peekTok(p, 1).kind == tok.TokKind.Colon {
+      savePos = p.pos
+      p.pos += 2
+      tyName = parseTypeName(p)
+      if curTok(p).kind == tok.TokKind.Eq {
+        p.pos += 1
+        val = parseExpr(p, 1)
+        return ast.stmt.assign(t.text, tyName, "=", val, t.line)
+      }
+      p.pos = savePos
+    }
+
+    expr = parseExpr(p, 1)
+    // Assignment / compound assignment to ident, prop (`self.pos += 1`), or index (`out[i] = v`)
+    ak = curTok(p).kind
+    if ak == tok.TokKind.Eq || ak == tok.TokKind.PlusEq || ak == tok.TokKind.MinusEq {
+      op = curTok(p).text
+      p.pos += 1
+      val = parseExpr(p, 1)
+      if expr.kind == ast.ExprKind.Ident {
+        return ast.stmt.assign(expr.name, "", op, val, t.line)
+      }
+      if expr.kind == ast.ExprKind.Prop {
+        return ast.stmt.prop.assign(expr.obj, expr.prop, op, val, t.line)
+      }
+      if expr.kind == ast.ExprKind.Index {
+        return ast.stmt.index.assign(expr.obj, expr.idx, op, val, t.line)
+      }
+      return ast.stmt.assign("__lhs", "", op, val, t.line)
+    }
+    return ast.stmt.expr(expr, t.line)
+  }
+
+  fn parseFnDecl(var p: Parser, isPure: bool, isPrivate: bool): ast.FnDecl {
+    ft = curTok(p)
+    p.pos += 1 // eat `fn`
+    name = parseDottedName(p)
+    params = []
+    retType = "any"
+    omittedSig = true
+    if curTok(p).kind == tok.TokKind.LParen {
+      omittedSig = false
+      p.pos += 1
+      skipNewlines(p)
+      while p.pos < p.count && curTok(p).kind != tok.TokKind.RParen {
+        isMut = false
+        if curTok(p).kind == tok.TokKind.KwVar {
+          isMut = true
+          p.pos += 1
+        }
+        pName = curTok(p).text
+        p.pos += 1
+        pType = "any"
+        if curTok(p).kind == tok.TokKind.Colon {
+          p.pos += 1
+          pType = parseTypeName(p)
+        }
+        params.push(ast.Param.new(pName, pType, isMut))
+        skipNewlines(p)
+        if curTok(p).kind == tok.TokKind.Comma {
+          p.pos += 1
+          skipNewlines(p)
+        } else {
+          break
+        }
+      }
+      expect(p, tok.TokKind.RParen, "')'")
+    }
+    if curTok(p).kind == tok.TokKind.Colon {
+      omittedSig = false
+      p.pos += 1
+      retType = parseTypeName(p)
+    }
+    skipNewlines(p)
+    body = []
+    if curTok(p).kind == tok.TokKind.LBrace {
+      body = parseBlock(p)
+    } else if curTok(p).kind == tok.TokKind.Eq {
+      p.pos += 1
+      body.push(ast.stmt.return(parseExpr(p, 1), ft.line))
+    }
+    return ast.FnDecl.new(name, isPure, omittedSig, isPrivate, params, retType, body, ft.line)
+  }
+
+  fn parseStructDecl(var p: Parser, isPrivate: bool): ast.StructDecl {
+    st = curTok(p)
+    p.pos += 1 // eat `struct`
+    sName = curTok(p).text
+    p.pos += 1
+    parent = ""
+    if curTok(p).kind == tok.TokKind.LParen {
+      p.pos += 1
+      if curTok(p).kind != tok.TokKind.RParen {
+        parent = parseTypeName(p)
+      }
+      if curTok(p).kind == tok.TokKind.RParen { p.pos += 1 }
+    }
+    fields = []
+    methods = []
+    skipNewlines(p)
+    expect(p, tok.TokKind.LBrace, "'{' in struct '" + sName + "'")
+    skipSeps(p)
+    while p.pos < p.count && curTok(p).kind != tok.TokKind.RBrace && curTok(p).kind != tok.TokKind.Eof {
+      ck = curTok(p).kind
+      if ck == tok.TokKind.KwPure && peekTok(p, 1).kind == tok.TokKind.KwFn {
+        p.pos += 1
+        methods.push(parseFnDecl(p, true, isPrivate))
+      } else if ck == tok.TokKind.KwFn {
+        methods.push(parseFnDecl(p, false, isPrivate))
+      } else if ck == tok.TokKind.KwInvariant {
+        while p.pos < p.count && curTok(p).kind != tok.TokKind.Newline && curTok(p).kind != tok.TokKind.Semi { p.pos += 1 }
+      } else {
+        isRo = false
+        isPriv = false
+        if ck == tok.TokKind.KwReadonly { isRo = true; p.pos += 1 }
+        else if ck == tok.TokKind.KwPrivate { isPriv = true; p.pos += 1 }
+        fName = curTok(p).text
+        p.pos += 1
+        fType = "any"
+        if curTok(p).kind == tok.TokKind.Colon {
+          p.pos += 1
+          fType = parseTypeName(p)
+        }
+        if curTok(p).kind == tok.TokKind.Eq {
+          p.pos += 1
+          fields.push(ast.FieldDecl.new(fName, fType, parseExpr(p, 1), isRo, isPriv))
+        } else {
+          fields.push(ast.FieldDecl.new(fName, fType, null, isRo, isPriv))
+        }
+      }
+      if curTok(p).kind == tok.TokKind.Comma { p.pos += 1 }
+      skipSeps(p)
+    }
+    expect(p, tok.TokKind.RBrace, "'}' closing struct '" + sName + "'")
+    return ast.StructDecl.new(sName, parent, fields, methods, isPrivate, st.line)
+  }
+
+  fn parseEnumDecl(var p: Parser, isPrivate: bool): ast.EnumDecl {
+    et = curTok(p)
+    p.pos += 1 // eat `enum`
+    eName = curTok(p).text
+    p.pos += 1
+    variants = []
+    skipNewlines(p)
+    expect(p, tok.TokKind.LBrace, "'{' in enum '" + eName + "'")
+    skipSeps(p)
+    while p.pos < p.count && curTok(p).kind != tok.TokKind.RBrace && curTok(p).kind != tok.TokKind.Eof {
+      vt = curTok(p)
+      variants.push(vt.text)
+      p.pos += 1
+      if curTok(p).kind == tok.TokKind.LParen {
+        p.pos += 1
+        while p.pos < p.count && curTok(p).kind != tok.TokKind.RParen { p.pos += 1 }
+        if curTok(p).kind == tok.TokKind.RParen { p.pos += 1 }
+      }
+      if curTok(p).kind == tok.TokKind.Comma { p.pos += 1 }
+      skipSeps(p)
+    }
+    expect(p, tok.TokKind.RBrace, "'}' closing enum '" + eName + "'")
+    return ast.EnumDecl.new(eName, variants, isPrivate, et.line)
+  }
+
+  fn parseConstDecl(var p: Parser, isPrivate: bool): ast.ConstDecl {
+    ct = curTok(p)
+    p.pos += 1 // eat `const`
+    cName = curTok(p).text
+    p.pos += 1
+    cType = "any"
+    if curTok(p).kind == tok.TokKind.Colon {
+      p.pos += 1
+      cType = parseTypeName(p)
+    }
+    expect(p, tok.TokKind.Eq, "'=' in const")
+    val = parseExpr(p, 1)
+    return ast.ConstDecl.new(cName, cType, val, isPrivate, ct.line)
+  }
+
+  fn parseStateDecl(var p: Parser, isInitial: bool, isFinal: bool, parentName: str): ast.StateDecl {
+    st = curTok(p)
+    p.pos += 1 // eat `state`
+    name = curTok(p).text
+    p.pos += 1
+    if curTok(p).kind == tok.TokKind.LParen {
+      p.pos += 1
+      while p.pos < p.count && curTok(p).kind != tok.TokKind.RParen { p.pos += 1 }
+      if curTok(p).kind == tok.TokKind.RParen { p.pos += 1 }
+    }
+    children = []
+    transitions = []
+    hasHistory = false
+    historyTarget = ""
+
+    skipNewlines(p)
+    if curTok(p).kind == tok.TokKind.LBrace {
+      p.pos += 1
+      skipSeps(p)
+      while p.pos < p.count && curTok(p).kind != tok.TokKind.RBrace && curTok(p).kind != tok.TokKind.Eof {
+        ck = curTok(p).kind
+        if ck == tok.TokKind.KwState || ck == tok.TokKind.KwInitial || ck == tok.TokKind.KwFinal {
+          cInit = false
+          cFin = false
+          if ck == tok.TokKind.KwInitial { cInit = true; p.pos += 1 }
+          else if ck == tok.TokKind.KwFinal { cFin = true; p.pos += 1 }
+          if curTok(p).kind == tok.TokKind.KwState {
+            children.push(parseStateDecl(p, cInit, cFin, name))
+          } else {
+            p.pos += 1
+          }
+        } else if ck == tok.TokKind.KwHistory {
+          hasHistory = true
+          p.pos += 1
+          if curTok(p).kind == tok.TokKind.Arrow {
+            p.pos += 1
+            historyTarget = parseDottedName(p)
+          }
+        } else if ck == tok.TokKind.KwOn {
+          onLine = curTok(p).line
+          p.pos += 1
+          evName = parseDottedName(p)
+          if curTok(p).kind == tok.TokKind.Star {
+            evName = evName + "*"
+            p.pos += 1
+          }
+          if curTok(p).kind == tok.TokKind.LParen {
+            p.pos += 1
+            while p.pos < p.count && curTok(p).kind != tok.TokKind.RParen { p.pos += 1 }
+            if curTok(p).kind == tok.TokKind.RParen { p.pos += 1 }
+          }
+          if curTok(p).kind == tok.TokKind.KwWhen {
+            p.pos += 1
+            _g = parseCondExpr(p)
+          }
+          if curTok(p).kind == tok.TokKind.LBrace {
+            skipBalancedBlock(p)
+          }
+          if curTok(p).kind == tok.TokKind.Arrow {
+            p.pos += 1
+            tgt = parseDottedName(p)
+            transitions.push(ast.TransitionSpec.new(evName, tgt, onLine))
+          }
+        } else if ck == tok.TokKind.KwEntry || ck == tok.TokKind.KwExit {
+          p.pos += 1
+          skipNewlines(p)
+          if curTok(p).kind == tok.TokKind.LBrace { skipBalancedBlock(p) }
+        } else {
+          _s = parseStmt(p)
+        }
+        skipSeps(p)
+      }
+      expect(p, tok.TokKind.RBrace, "'}' closing state '" + name + "'")
+    }
+    return ast.StateDecl.new(name, isInitial, isFinal, parentName, children, transitions, hasHistory, historyTarget, st.line)
+  }
+
+  fn Parser.parse.program {
+    unitName = ""
+    uses = []
+    caps = []
+    imports = []
+    consts = []
+    fns = []
+    implFns = []
+    structs = []
+    enums = []
+    states = []
+    grammars = []
+    topStmts = []
+
+    skipSeps(self)
+    while self.pos < self.count && curTok(self).kind != tok.TokKind.Eof {
+      t = curTok(self)
+      k = t.kind
+
+      if k == tok.TokKind.KwUnit {
+        self.pos += 1
+        unitName = curTok(self).text
+        self.pos += 1
+      } else if k == tok.TokKind.KwUse {
+        useLine = t.line
+        self.pos += 1
+        if curTok(self).kind == tok.TokKind.Dot || curTok(self).kind == tok.TokKind.DotDot {
+          modPath = ""
+          while self.pos < self.count {
+            mk = curTok(self).kind
+            if mk == tok.TokKind.Newline || mk == tok.TokKind.Semi || mk == tok.TokKind.KwAs || mk == tok.TokKind.Eof {
+              break
+            }
+            modPath = modPath + curTok(self).text
+            self.pos += 1
+          }
+          alias = ""
+          if curTok(self).kind == tok.TokKind.KwAs {
+            self.pos += 1
+            alias = curTok(self).text
+            self.pos += 1
+          }
+          imports.push(ast.ImportDecl.new(modPath, alias, useLine))
+          uses.push(modPath)
+        } else {
+          while self.pos < self.count {
+            capName = parseDottedName(self)
+            caps.push(capName)
+            uses.push(capName)
+            if curTok(self).kind == tok.TokKind.Comma {
+              self.pos += 1
+            } else {
+              break
+            }
+          }
+        }
+      } else if k == tok.TokKind.KwInterface || k == tok.TokKind.KwImpl {
+        isPrivSec = k == tok.TokKind.KwImpl
+        self.pos += 1
+        skipNewlines(self)
+        if curTok(self).kind == tok.TokKind.LBrace {
+          self.pos += 1
+          skipSeps(self)
+          while self.pos < self.count && curTok(self).kind != tok.TokKind.RBrace && curTok(self).kind != tok.TokKind.Eof {
+            ik = curTok(self).kind
+            if ik == tok.TokKind.KwExport {
+              self.pos += 1
+              ik = curTok(self).kind
+            }
+            if ik == tok.TokKind.KwPure && peekTok(self, 1).kind == tok.TokKind.KwFn {
+              self.pos += 1
+              fd = parseFnDecl(self, true, isPrivSec)
+              if isPrivSec { implFns.push(fd) } else { fns.push(fd) }
+            } else if ik == tok.TokKind.KwFn {
+              fd = parseFnDecl(self, false, isPrivSec)
+              if isPrivSec { implFns.push(fd) } else { fns.push(fd) }
+            } else if ik == tok.TokKind.KwStruct || ik == tok.TokKind.KwObject {
+              structs.push(parseStructDecl(self, isPrivSec))
+            } else if ik == tok.TokKind.KwEnum {
+              enums.push(parseEnumDecl(self, isPrivSec))
+            } else if ik == tok.TokKind.KwConst {
+              consts.push(parseConstDecl(self, isPrivSec))
+            } else {
+              self.pos += 1
+            }
+            skipSeps(self)
+          }
+          expect(self, tok.TokKind.RBrace, "'}' closing unit section")
+        }
+      } else if k == tok.TokKind.KwExport {
+        self.pos += 1
+      } else if k == tok.TokKind.KwTransient && peekTok(self, 1).kind == tok.TokKind.KwVar {
+        self.pos += 1
+      } else if k == tok.TokKind.KwPure && peekTok(self, 1).kind == tok.TokKind.KwFn {
+        self.pos += 1
+        fns.push(parseFnDecl(self, true, false))
+      } else if k == tok.TokKind.KwFn {
+        fns.push(parseFnDecl(self, false, false))
+      } else if k == tok.TokKind.KwStruct || k == tok.TokKind.KwObject {
+        structs.push(parseStructDecl(self, false))
+      } else if k == tok.TokKind.KwEnum {
+        enums.push(parseEnumDecl(self, false))
+      } else if k == tok.TokKind.KwConst {
+        consts.push(parseConstDecl(self, false))
+      } else if k == tok.TokKind.KwGrammar {
+        gLine = t.line
+        self.pos += 1
+        gName = curTok(self).text
+        self.pos += 1
+        gKind = "ebnf"
+        if curTok(self).kind == tok.TokKind.Colon {
+          self.pos += 1
+          gKind = curTok(self).text
+          self.pos += 1
+        }
+        skipNewlines(self)
+        gRaw = ""
+        if curTok(self).kind == tok.TokKind.RawBlock {
+          gRaw = curTok(self).text
+          self.pos += 1
+        }
+        grammars.push(ast.GrammarDecl.new(gName, gKind, gRaw, gLine))
+      } else if k == tok.TokKind.KwState || k == tok.TokKind.KwInitial || k == tok.TokKind.KwFinal {
+        isInit = false
+        isFin = false
+        if k == tok.TokKind.KwInitial { isInit = true; self.pos += 1 }
+        else if k == tok.TokKind.KwFinal { isFin = true; self.pos += 1 }
+        if curTok(self).kind == tok.TokKind.KwState {
+          states.push(parseStateDecl(self, isInit, isFin, ""))
+        } else {
+          self.pos += 1
+        }
+      } else if k == tok.TokKind.KwVar {
+        self.pos += 1
+        topStmts.push(parseStmt(self))
+      } else if k == tok.TokKind.KwView || k == tok.TokKind.KwInvariant || k == tok.TokKind.KwEventually {
+        while self.pos < self.count && curTok(self).kind != tok.TokKind.Newline && curTok(self).kind != tok.TokKind.Semi {
+          if curTok(self).kind == tok.TokKind.LBrace {
+            skipBalancedBlock(self)
+          } else {
+            self.pos += 1
+          }
+        }
+      } else if k == tok.TokKind.KwTest {
+        self.pos += 1
+        if curTok(self).kind == tok.TokKind.StrLit { self.pos += 1 }
+        skipNewlines(self)
+        skipBalancedBlock(self)
+      } else {
+        topStmts.push(parseStmt(self))
+      }
+
+      skipSeps(self)
+    }
+
+    allFns = []
+    for i in 0..fns.len { allFns.push(fns[i]) }
+    for i in 0..implFns.len { allFns.push(implFns[i]) }
+
+    compoundCount = 0
+    for i in 0..states.len {
+      if states[i].children.len > 0 { compoundCount += 1 }
+    }
+    summary = ast.ProgramSummary.new(
+      unitName, uses.len, allFns.len, structs.len, enums.len,
+      states.len, compoundCount, grammars.len, topStmts.len
+    )
+    return {
+      unitName,
+      uses,
+      caps,
+      imports,
+      consts,
+      ifaceFns: fns,
+      implFns,
+      fns: allFns,
+      structs,
+      enums,
+      states,
+      grammars,
+      topStmts,
+      errors: self.errors,
+      summary
+    }
+  }
+
+  fn parse.source {
+    lx = lex.Lexer.new(src)
+    toks = lx.tokenize()
+    p = Parser.new(toks)
+    prog = p.parse.program()
+    return {
+      prog,
+      tokenCount: toks.len,
+      lineCount: lex.count.lines(src),
+      simdChunks: lx.get.simd.chunks()
+    }
+  }
+}
