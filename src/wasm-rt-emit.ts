@@ -625,22 +625,74 @@ class WasmFnEmitter {
   private localStrBuilders = new Map<string, { ptrSlot: number; lenSlot: number; capSlot: number; ascSlot: number }>();
   private localNumArrays = new Map<string, string>();
   private localBytesLits = new Map<string, { dataPtr: number; byteLen: number }>();
+  private localStructType = new Map<string, string>();
   private localSoaType = new Map<string, string>();
   private localCursors = new Set<string>();
   private numericLocalNames = new Set<string>();
   private f64PipeSubjects: number[] = [];
   private hoistedLoopTbufs = new Map<string, { dpLocal: number; elemType: string; iterVar: string; stride: number; minOff: number; maxOff: number }>();
 
+  private inferStructType(expr: Expr): string | undefined {
+    if (expr.kind === "struct_lit") return this.structs.has(expr.structName) ? expr.structName : undefined;
+    if (expr.kind === "struct_with") return this.inferStructType(expr.base);
+    if (expr.kind === "ident") return this.localStructType.get(expr.name);
+    if (expr.kind === "call" && expr.callee.kind === "ident") {
+      const fn = this.ir.checked.program.fns.find((f) => f.name === expr.callee.name);
+      if (fn?.returnType) {
+        const base = fn.returnType.replace(/\?$/, "").trim();
+        if (this.structs.has(base)) return base;
+      }
+      return undefined;
+    }
+    if (expr.kind === "prop") {
+      const base = this.inferStructType(expr.object);
+      if (base) {
+        const st = this.structs.get(base);
+        const fIdx = st?.fieldIdx.get(expr.prop);
+        if (st && fIdx !== undefined) {
+          const tn = st.fields[fIdx]!.typeName.replace(/\?$/, "").trim();
+          if (this.structs.has(tn)) return tn;
+        }
+      }
+    }
+    if (expr.kind === "index" && expr.index.kind !== "range") {
+      const soaInner = this.resolveSoaExprType(expr.object);
+      if (soaInner) return soaInner;
+    }
+    return undefined;
+  }
+
+  private resolveSoaExprType(expr: Expr): string | undefined {
+    if (expr.kind === "ident") return this.localSoaType.get(expr.name);
+    if (expr.kind === "prop") {
+      const base = this.inferStructType(expr.object);
+      if (base) {
+        const st = this.structs.get(base);
+        const fIdx = st?.fieldIdx.get(expr.prop);
+        if (st && fIdx !== undefined) {
+          const tn = st.fields[fIdx]!.typeName.trim();
+          if (tn.startsWith("soa ")) {
+            const inner = tn.slice(4).replace(/\[\]\??$/, "").trim();
+            if (this.structs.has(inner)) return inner;
+          }
+        }
+      }
+    }
+    return undefined;
+  }
+
   private resolveSoaCol(obj: Expr): { key: string; soaVar: string; fieldIdx: number; elemType: string } | undefined {
-    if (obj.kind !== "prop" || obj.object.kind !== "ident") return undefined;
-    const stName = this.localSoaType.get(obj.object.name);
+    if (obj.kind !== "prop") return undefined;
+    const stName = this.resolveSoaExprType(obj.object);
     if (!stName) return undefined;
     const st = this.structs.get(stName);
     if (!st) return undefined;
     const fIdx = st.fieldIdx.get(obj.prop);
     if (fIdx === undefined) return undefined;
     const fBase = st.fields[fIdx]!.typeName.replace(/\?$/, "").trim();
-    return { key: `${obj.object.name}.${obj.prop}`, soaVar: obj.object.name, fieldIdx: fIdx, elemType: fBase };
+    const soaVar = obj.object.kind === "ident" ? obj.object.name : "";
+    const key = soaVar ? `${soaVar}.${obj.prop}` : "";
+    return { key, soaVar, fieldIdx: fIdx, elemType: fBase };
   }
 
   private matchHoistedIterAffine(index: Expr, iterVar: string): { stride: number; off: number } | undefined {
@@ -1172,21 +1224,21 @@ class WasmFnEmitter {
         return;
       }
     }
+    const soaStExpr = this.resolveSoaExprType(objExpr);
+    if (soaStExpr) {
+      const st = this.structs.get(soaStExpr);
+      if (st && st.fields.length > 0) {
+        this.emitValExpr(objExpr);
+        this.op(OP_I32_WRAP_I64);
+        this.i64Load(16);
+        this.op(OP_I32_WRAP_I64);
+        this.i32Load(4);
+        return;
+      }
+    }
     if (objExpr.kind === "ident") {
       const sb = this.localStrBuilders.get(objExpr.name);
       if (sb) { this.lget(sb.lenSlot); return; }
-      const soaSt = this.localSoaType.get(objExpr.name);
-      if (soaSt) {
-        const st = this.structs.get(soaSt);
-        if (st && st.fields.length > 0) {
-          this.emitValExpr(objExpr);
-          this.op(OP_I32_WRAP_I64);
-          this.i64Load(16);
-          this.op(OP_I32_WRAP_I64);
-          this.i32Load(4);
-          return;
-        }
-      }
       const ht = this.hoistedTbufs.get(objExpr.name);
       if (ht) {
         this.lget(ht.lenSlot);
@@ -1820,13 +1872,19 @@ class WasmFnEmitter {
     this.localStrBuilders.clear();
     this.localNumArrays.clear();
     this.localBytesLits.clear();
+    this.localStructType.clear();
     this.localSoaType.clear();
     for (const v of this.ir.checked.program.vars) {
       if (v.init.kind === "typed_array" && v.init.soa && this.structs.has(v.init.elemType)) {
         this.localSoaType.set(v.name, v.init.elemType);
       } else if (v.typeName?.startsWith("soa ")) {
-        const stName = v.typeName.slice(4).replace(/\[\]$/, "").trim();
+        const stName = v.typeName.slice(4).replace(/\[\]\??$/, "").trim();
         if (this.structs.has(stName)) this.localSoaType.set(v.name, stName);
+      } else if (v.init.kind === "struct_lit" && this.structs.has(v.init.structName)) {
+        this.localStructType.set(v.name, v.init.structName);
+      } else if (v.typeName) {
+        const base = v.typeName.replace(/\?$/, "").trim();
+        if (this.structs.has(base)) this.localStructType.set(v.name, base);
       }
     }
     this.localCursors.clear();
@@ -2152,8 +2210,11 @@ class WasmFnEmitter {
       const tn = (p.typeName ?? "").trim();
       if (tn.startsWith("soa ")) {
         soaNames.add(p.name);
-        const stName = tn.slice(4).replace(/\[\]$/, "").trim();
+        const stName = tn.slice(4).replace(/\[\]\??$/, "").trim();
         if (this.structs.has(stName)) this.localSoaType.set(p.name, stName);
+      } else if (tn) {
+        const base = tn.replace(/\?$/, "").trim();
+        if (this.structs.has(base)) this.localStructType.set(p.name, base);
       }
       if (tn === "bytes") this.localNumArrays.set(p.name, "u8");
       else if (tn.endsWith("[]") && !tn.startsWith("soa ")) {
@@ -2206,6 +2267,15 @@ class WasmFnEmitter {
             this.localNumArrays.set(s.name, "u8");
           } else if (s.value.kind === "call" && s.value.callee.kind === "ident" && s.value.callee.name === "Cursor") {
             this.localCursors.add(s.name);
+          } else {
+            const soaIn = this.resolveSoaExprType(s.value);
+            if (soaIn) {
+              this.localSoaType.set(s.name, soaIn);
+            } else {
+              const ann = s.typeName?.replace(/\?$/, "").trim();
+              const stName = (ann && this.structs.has(ann)) ? ann : this.inferStructType(s.value);
+              if (stName) this.localStructType.set(s.name, stName);
+            }
           }
         } else if (s.kind === "if") {
           scanTyped(s.thenBranch);
@@ -4639,6 +4709,29 @@ class WasmFnEmitter {
           this.callImp("verin_str_slice3", [I32, I64, I32, I32], [I64]);
           return;
         }
+        const soaRowType = this.resolveSoaExprType(expr.object);
+        if (soaRowType) {
+          const st = this.structs.get(soaRowType)!;
+          const soaP = this.allocLocal(I32);
+          const idxL = this.allocLocal(I32);
+          const rowV = this.allocLocal(I64);
+          const rowP = this.allocLocal(I32);
+          this.emitValExpr(expr.object); this.op(OP_I32_WRAP_I64); this.lset(soaP);
+          this.emitI32Expr(expr.index); this.lset(idxL);
+          this.pushM(); this.i32(st.descAddr);
+          this.callImp("verin_struct_new", [I32, I32], [I64]);
+          this.ltee(rowV); this.op(OP_I32_WRAP_I64); this.lset(rowP);
+          for (const f of st.fields) {
+            this.lget(rowP);
+            this.pushM();
+            this.lget(soaP); this.i64Load(16 + f.idx * 8);
+            this.lget(idxL);
+            this.callImp("verin_tbuf_get_i32", [I32, I64, I32], [I64]);
+            this.i64Store(16 + f.idx * 8);
+          }
+          this.lget(rowV);
+          return;
+        }
         if (
           expr.object.kind === "ident" &&
           (this.localNumArrays.has(expr.object.name) || this.ir.durableNumArrays.has(expr.object.name))
@@ -5182,8 +5275,9 @@ class WasmFnEmitter {
         this.pushM(); this.emitValExpr(recv); this.callImp("verin_tbuf_from_str", [I32, I64], [I64]); return;
       }
       if (mName === "push" && expr.args.length >= 1) {
-        if (expr.args.length === 1 && recv.kind === "ident" && this.localSoaType.has(recv.name)) {
-          const st = this.structs.get(this.localSoaType.get(recv.name)!)!;
+        const pushSoaType = expr.args.length === 1 ? this.resolveSoaExprType(recv) : undefined;
+        if (pushSoaType) {
+          const st = this.structs.get(pushSoaType)!;
           const soaV = this.allocLocal(I64);
           const soaP = this.allocLocal(I32);
           const rowV = this.allocLocal(I64);
@@ -5421,8 +5515,9 @@ class WasmFnEmitter {
         this.callImp("verin_tbuf_align", [I32, I64, I32, I32], [I64]); return;
       }
       if (mName === "resize" && expr.args.length === 1) {
-        if (recv.kind === "ident" && this.localSoaType.has(recv.name)) {
-          const st = this.structs.get(this.localSoaType.get(recv.name)!)!;
+        const rszSoaType = this.resolveSoaExprType(recv);
+        if (rszSoaType) {
+          const st = this.structs.get(rszSoaType)!;
           const soaV = this.allocLocal(I64);
           const soaP = this.allocLocal(I32);
           const nL = this.allocLocal(I32);
@@ -5465,8 +5560,9 @@ class WasmFnEmitter {
         this.callImp("verin_tbuf_consume", [I32, I64, I32], [I64]); return;
       }
       if (mName === "clear" && expr.args.length === 0) {
-        if (recv.kind === "ident" && this.localSoaType.has(recv.name)) {
-          const st = this.structs.get(this.localSoaType.get(recv.name)!)!;
+        const clrSoaType = this.resolveSoaExprType(recv);
+        if (clrSoaType) {
+          const st = this.structs.get(clrSoaType)!;
           const soaV = this.allocLocal(I64);
           const soaP = this.allocLocal(I32);
           this.emitValExpr(recv); this.ltee(soaV); this.op(OP_I32_WRAP_I64); this.lset(soaP);
@@ -7542,7 +7638,7 @@ class WasmFnEmitter {
                   const et = aff && ex.object.kind === "ident" ? getElem(ex.object.name, false) : undefined;
                   const sc = aff && ex.object.kind === "prop" ? this.resolveSoaCol(ex.object) : undefined;
                   if (aff && et && ex.object.kind === "ident") rec(ex.object.name, ex.object, ex.object.name, et, aff.stride, aff.off);
-                  else if (aff && sc) rec(sc.key, ex.object, sc.soaVar, sc.elemType, aff.stride, aff.off);
+                  else if (aff && sc && sc.soaVar) rec(sc.key, ex.object, sc.soaVar, sc.elemType, aff.stride, aff.off);
                   else scanE(ex.object, inArg);
                   if (ex.index.kind === "range") { scanE(ex.index.start, false); scanE(ex.index.end, false); }
                   else scanE(ex.index, false);
@@ -7587,7 +7683,7 @@ class WasmFnEmitter {
                   const et = aff && st.target.kind === "ident" ? getElem(st.target.name, true) : undefined;
                   const sc = aff && st.target.kind === "prop" ? this.resolveSoaCol(st.target) : undefined;
                   if (aff && et && st.target.kind === "ident") rec(st.target.name, st.target, st.target.name, et, aff.stride, aff.off);
-                  else if (aff && sc) rec(sc.key, st.target, sc.soaVar, sc.elemType, aff.stride, aff.off);
+                  else if (aff && sc && sc.soaVar) rec(sc.key, st.target, sc.soaVar, sc.elemType, aff.stride, aff.off);
                   else if (st.target.kind === "ident") tainted.add(st.target.name);
                   else if (st.target.kind === "prop" && st.target.object.kind === "ident") tainted.add(st.target.object.name);
                   scanE(st.index, false); scanE(st.value, false);

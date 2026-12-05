@@ -459,3 +459,149 @@ int main(void) {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("#48: soa Struct[] stored in struct & object fields (.len, .push, .clear, .resize, .col[i], [i], var self methods, 3-engine parity)", () => {
+  // 1. Exact unit reproducer from issue #48 (stateless unit library in wasm-rt)
+  const unitSrc = `
+unit t
+
+interface {
+  struct Fix { pos: i32; lbl: i32; kind: u8 }
+  struct Asm { lblOff: i32[]; fixes: soa Fix[] }
+  pure fn testLocal(): record
+  pure fn testField(): record
+}
+
+impl {
+  fn testLocal {
+    f = soa Fix[](cap: 8)
+    f.push(Fix { pos: 4, lbl: 0, kind: 1 })
+    n1 = f.len
+    f.clear()
+    n2 = f.len
+    f.push(Fix { pos: 8, lbl: 0, kind: 2 })
+    return { n1, n2, n3: f.len, p: f.pos[0], k: f.kind[0] }
+  }
+
+  fn testField {
+    a = Asm { lblOff: i32[](cap: 8), fixes: soa Fix[](cap: 8) }
+    a.lblOff.push(100)
+    a.lblOff.clear()
+    a.lblOff.push(200)
+
+    a.fixes.push(Fix { pos: 4, lbl: 0, kind: 1 })
+    n1 = a.fixes.len
+    a.fixes.clear()
+    n2 = a.fixes.len
+    a.fixes.push(Fix { pos: 8, lbl: 0, kind: 2 })
+    return {
+      n1, n2, n3: a.fixes.len,
+      p: a.fixes.pos[0], k: a.fixes.kind[0],
+      lLen: a.lblOff.len, l0: a.lblOff[0]
+    }
+  }
+}
+`;
+  const uc = compile(unitSrc, { mode: "fast", runtime: "wasm-rt" });
+  const um = createWasmRtMachine(uc.wasm, { mode: "fast" });
+  try {
+    assert.deepEqual(um.testLocal(), { n1: 1, n2: 0, n3: 1, p: 8, k: 2 });
+    assert.deepEqual(um.testField(), { n1: 1, n2: 0, n3: 1, p: 8, k: 2, lLen: 1, l0: 200 });
+  } finally {
+    um.close();
+  }
+
+  // 2. Full 3-engine parity: struct field, nested struct field, object with var self methods, .resize(), col write, row [i]
+  const fullSrc = `
+struct Fix {
+  pos: i32
+  lbl: i32
+  kind: u8
+}
+
+struct Asm {
+  lblOff: i32[]
+  fixes: soa Fix[]
+}
+
+struct Outer {
+  inner: Asm
+}
+
+object Builder {
+  fixes: soa Fix[]
+  fn addFix(var self, pos: i32, lbl: i32, kind: u8) {
+    self.fixes.push(Fix { pos, lbl, kind })
+  }
+  fn resetFixes(var self) {
+    self.fixes.clear()
+  }
+  pure fn totalPos(self): i32 {
+    s = 0
+    for i in 0..self.fixes.len {
+      s += self.fixes.pos[i]
+    }
+    return s
+  }
+}
+
+pure fn runAll(): record {
+  a = Asm { lblOff: i32[](cap: 8), fixes: soa Fix[](cap: 4) }
+  a.fixes.push(Fix { pos: 10, lbl: 1, kind: 2 })
+  a.fixes.push(Fix { pos: 20, lbl: 2, kind: 3 })
+  n2 = a.fixes.len
+  a.fixes.pos[1] = 25
+  row1 = a.fixes[1]
+  a.fixes.resize(1)
+  n1 = a.fixes.len
+  a.fixes.clear()
+  n0 = a.fixes.len
+  a.fixes.push(Fix { pos: 99, lbl: 7, kind: 4 })
+
+  // Nested struct field
+  o = Outer { inner: Asm { lblOff: i32[](cap: 2), fixes: soa Fix[](cap: 4) } }
+  o.inner.fixes.push(Fix { pos: 300, lbl: 9, kind: 5 })
+
+  // Object with var self + self methods
+  b = Builder { fixes: soa Fix[](cap: 4) }
+  b.addFix(10, 0, 1)
+  b.addFix(20, 1, 2)
+  bSum1 = b.totalPos()
+  b.resetFixes()
+  bLenAfterClear = b.fixes.len
+  b.addFix(42, 2, 3)
+  bSum2 = b.totalPos()
+
+  return {
+    n2, n1, n0,
+    afterPushLen: a.fixes.len,
+    afterPushPos: a.fixes.pos[0],
+    afterPushKind: a.fixes.kind[0],
+    row1Pos: row1.pos,
+    row1Lbl: row1.lbl,
+    nestedPos: o.inner.fixes.pos[0],
+    nestedLen: o.inner.fixes.len,
+    bSum1,
+    bLenAfterClear,
+    bSum2,
+  }
+}
+
+return runAll()
+`;
+  assertAllThreeEqual(fullSrc, {
+    n2: 2,
+    n1: 1,
+    n0: 0,
+    afterPushLen: 1,
+    afterPushPos: 99,
+    afterPushKind: 4,
+    row1Pos: 25,
+    row1Lbl: 2,
+    nestedPos: 300,
+    nestedLen: 1,
+    bSum1: 30,
+    bLenAfterClear: 0,
+    bSum2: 42,
+  });
+});

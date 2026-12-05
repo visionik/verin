@@ -670,9 +670,27 @@ class FnBuilder {
   private hoistedLoopTbufs = new Map<string, { dpLocal: number; elemType: string; iterVar: string; stride: number; minOff: number; maxOff: number }>();
   private hoistedLoopIterI32 = new Map<string, number>();
 
+  private resolveSoaExprType(expr: Expr): string | undefined {
+    if (expr.kind === "ident") return this.localSoaType.get(expr.name);
+    if (expr.kind === "prop") {
+      const base = this.inferStructType(expr.object);
+      if (base) {
+        const fld = this.structDecls.get(base)?.fields.find((f) => f.name === expr.prop);
+        if (fld) {
+          const tn = fld.typeName.trim();
+          if (tn.startsWith("soa ")) {
+            const inner = tn.slice(4).replace(/\[\]\??$/, "").trim();
+            if (this.structDecls.has(inner)) return inner;
+          }
+        }
+      }
+    }
+    return undefined;
+  }
+
   private resolveSoaCol(expr: Expr): { key: string; soaVar: string; elemType: string } | undefined {
-    if (expr.kind !== "prop" || expr.object.kind !== "ident") return undefined;
-    const sName = this.localSoaType.get(expr.object.name);
+    if (expr.kind !== "prop") return undefined;
+    const sName = this.resolveSoaExprType(expr.object);
     if (!sName) return undefined;
     const decl = this.structDecls.get(sName);
     if (!decl) return undefined;
@@ -680,7 +698,9 @@ class FnBuilder {
     if (!fld) return undefined;
     const base = fld.typeName.replace(/\?$/, "").trim();
     if (!["u8", "i8", "u16", "i16", "u32", "i32", "u64", "i64", "f32", "f64"].includes(base)) return undefined;
-    return { key: `${expr.object.name}.${expr.prop}`, soaVar: expr.object.name, elemType: base };
+    const soaVar = expr.object.kind === "ident" ? expr.object.name : "";
+    const key = soaVar ? `${soaVar}.${expr.prop}` : "";
+    return { key, soaVar, elemType: base };
   }
 
   private matchHoistedIterAffine(index: Expr, iterVar: string): { stride: number; off: number } | undefined {
@@ -910,6 +930,20 @@ class FnBuilder {
     if (expr.kind === "struct_with") return this.inferStructType(expr.base);
     if (expr.kind === "ident") return this.localStructType.get(expr.name);
     if (expr.kind === "call" && expr.callee.kind === "ident") return this.fnReturnStruct.get(expr.callee.name);
+    if (expr.kind === "prop") {
+      const base = this.inferStructType(expr.object);
+      if (base) {
+        const fld = this.structDecls.get(base)?.fields.find((f) => f.name === expr.prop);
+        if (fld) {
+          const tn = fld.typeName.replace(/\?$/, "").trim();
+          if (this.structDecls.has(tn)) return tn;
+        }
+      }
+    }
+    if (expr.kind === "index" && expr.index.kind !== "range") {
+      const soaInner = this.resolveSoaExprType(expr.object);
+      if (soaInner) return soaInner;
+    }
     return undefined;
   }
 
@@ -1174,8 +1208,13 @@ class FnBuilder {
       if (v.init.kind === "typed_array" && v.init.soa && this.structDecls.has(v.init.elemType)) {
         this.localSoaType.set(v.name, v.init.elemType);
       } else if (v.typeName?.startsWith("soa ")) {
-        const sb = v.typeName.slice(4).replace(/\[\]$/, "").trim();
+        const sb = v.typeName.slice(4).replace(/\[\]\??$/, "").trim();
         if (this.structDecls.has(sb)) this.localSoaType.set(v.name, sb);
+      } else if (v.init.kind === "struct_lit" && this.structDecls.has(v.init.structName)) {
+        this.localStructType.set(v.name, v.init.structName);
+      } else if (v.typeName) {
+        const base = v.typeName.replace(/\?$/, "").trim();
+        if (this.structDecls.has(base)) this.localStructType.set(v.name, base);
       }
     }
     this.simdLocals.clear();
@@ -1241,13 +1280,18 @@ class FnBuilder {
             if (elemBase === "bytes") this.localNumArrayElem.set(s.name, "u8");
             else if (WASM_SCALAR_NUM_TYPES.has(elemBase)) this.localNumArrayElem.set(s.name, elemBase);
           } else {
-            const stName = (s.typeName && this.structDecls.has(s.typeName.replace(/\?$/, "").trim()))
-              ? s.typeName.replace(/\?$/, "").trim()
-              : this.inferStructType(s.value);
-            if (stName) this.localStructType.set(s.name, stName);
+            const soaIn = this.resolveSoaExprType(s.value);
+            if (soaIn) {
+              this.localSoaType.set(s.name, soaIn);
+            } else {
+              const stName = (s.typeName && this.structDecls.has(s.typeName.replace(/\?$/, "").trim()))
+                ? s.typeName.replace(/\?$/, "").trim()
+                : this.inferStructType(s.value);
+              if (stName) this.localStructType.set(s.name, stName);
+            }
           }
         } else if (s.kind === "if") { scanSoa(s.thenBranch); scanSoa(s.elseBranch); }
-        else if (s.kind === "for") { scanSoa(s.body); }
+        else if (s.kind === "for" || s.kind === "while") { scanSoa(s.body); }
       }
     };
     scanSoa(body);
@@ -2087,7 +2131,7 @@ class FnBuilder {
           }
         }
         if (expr.prop === "len") {
-          if (this.lm && expr.object.kind === "ident" && this.localSoaType.has(expr.object.name)) {
+          if (this.lm && this.resolveSoaExprType(expr.object)) {
             this.emitExpr(expr.object, false);
             this.i32Const(LM_PTR_MASK); this.emit(OP_I32_AND);
             this.emit(OP_I32_LOAD, 0x00, 12);
@@ -2101,24 +2145,41 @@ class FnBuilder {
           return;
         }
         if (expr.prop === "pos") {
-          const objL = this.allocI32();
-          this.emitExpr(expr.object, false);
-          this.localTee(objL);
-          this.i32Const(LM_TAG);
-          this.emit(OP_I32_AND);
-          this.emit(OP_IF, VAL_F64);
-          this.localGet(objL);
-          this.i32Const(LM_PTR_MASK);
-          this.emit(OP_I32_AND);
-          this.emit(OP_I32_LOAD, 0x00, 0x04);
-          this.emit(OP_F64_CONVERT_I32_S);
-          this.emit(OP_ELSE);
-          this.localGet(objL);
-          this.pushStrPtrLen("pos");
-          this.call(FN.get_prop);
-          this.call(FN.unbox_f64);
-          this.emit(OP_END);
-          return;
+          const stNamePos = this.lm ? this.inferStructType(expr.object) : undefined;
+          const hasStructPos = stNamePos ? Boolean(this.structDecls.get(stNamePos)?.fields.find((f) => f.name === "pos")) : false;
+          if (!hasStructPos) {
+            const objL = this.allocI32();
+            const ptrL = this.allocI32();
+            this.emitExpr(expr.object, false);
+            this.localTee(objL);
+            this.i32Const(LM_TAG);
+            this.emit(OP_I32_AND);
+            this.emit(OP_IF, VAL_F64);
+            this.localGet(objL);
+            this.i32Const(LM_PTR_MASK);
+            this.emit(OP_I32_AND);
+            this.localTee(ptrL);
+            this.emit(OP_I32_LOAD, 0x00, 0x00);
+            this.i32Const(3);
+            this.emit(OP_I32_EQ);
+            this.emit(OP_IF, VAL_F64);
+            this.localGet(ptrL);
+            this.emit(OP_I32_LOAD, 0x00, 0x04);
+            this.emit(OP_F64_CONVERT_I32_S);
+            this.emit(OP_ELSE);
+            this.localGet(objL);
+            this.pushStrPtrLen("pos");
+            this.call(FN.get_prop);
+            this.call(FN.unbox_f64);
+            this.emit(OP_END);
+            this.emit(OP_ELSE);
+            this.localGet(objL);
+            this.pushStrPtrLen("pos");
+            this.call(FN.get_prop);
+            this.call(FN.unbox_f64);
+            this.emit(OP_END);
+            return;
+          }
         }
         if (this.lm) {
           const stName = this.inferStructType(expr.object);
@@ -3964,7 +4025,7 @@ class FnBuilder {
                   const soaCol = aff && ex.object.kind === "prop" ? this.resolveSoaCol(ex.object) : undefined;
                   if (aff && dirElem && ex.object.kind === "ident") {
                     rec(ex.object.name, ex.object, ex.object.name, dirElem, aff.stride, aff.off);
-                  } else if (aff && soaCol) {
+                  } else if (aff && soaCol && soaCol.soaVar) {
                     rec(soaCol.key, ex.object, soaCol.soaVar, soaCol.elemType, aff.stride, aff.off);
                   } else {
                     scanE(ex.object, inArg);
@@ -4013,7 +4074,7 @@ class FnBuilder {
                   const soaCol = aff && st.target.kind === "prop" ? this.resolveSoaCol(st.target) : undefined;
                   if (aff && dirElem && st.target.kind === "ident") {
                     rec(st.target.name, st.target, st.target.name, dirElem, aff.stride, aff.off);
-                  } else if (aff && soaCol) {
+                  } else if (aff && soaCol && soaCol.soaVar) {
                     rec(soaCol.key, st.target, soaCol.soaVar, soaCol.elemType, aff.stride, aff.off);
                   } else if (st.target.kind === "ident") {
                     tainted.add(st.target.name);
@@ -5859,9 +5920,12 @@ class FnBuilder {
             this.call(FN.int_const);
             return;
           }
-          // Direct zero-host-call column load or `.len` on `soa Struct[]` in linear memory!
-          if (this.lm && this.localSoaType.has(expr.object.name)) {
-            const decl = this.structDecls.get(this.localSoaType.get(expr.object.name)!)!;
+        }
+        // Direct zero-host-call column load or `.len` on `soa Struct[]` (ident or struct/object field!) in linear memory
+        if (this.lm) {
+          const soaStName = this.resolveSoaExprType(expr.object);
+          if (soaStName) {
+            const decl = this.structDecls.get(soaStName)!;
             if (expr.prop === "len") {
               this.emitExpr(expr.object, false);
               this.i32Const(LM_PTR_MASK); this.emit(OP_I32_AND);
@@ -5886,23 +5950,39 @@ class FnBuilder {
           return;
         }
         if (expr.prop === "pos") {
-          const objL = this.allocI32();
-          this.emitExpr(expr.object, false);
-          this.localTee(objL);
-          this.i32Const(LM_TAG);
-          this.emit(OP_I32_AND);
-          this.emit(OP_IF, VAL_I32);
-          this.localGet(objL);
-          this.i32Const(LM_PTR_MASK);
-          this.emit(OP_I32_AND);
-          this.emit(OP_I32_LOAD, 0x00, 0x04);
-          this.call(FN.box_i32);
-          this.emit(OP_ELSE);
-          this.localGet(objL);
-          this.pushStrPtrLen("pos");
-          this.call(FN.get_prop);
-          this.emit(OP_END);
-          return;
+          const stNamePos = this.lm ? this.inferStructType(expr.object) : undefined;
+          const hasStructPos = stNamePos ? Boolean(this.structDecls.get(stNamePos)?.fields.find((f) => f.name === "pos")) : false;
+          if (!hasStructPos) {
+            const objL = this.allocI32();
+            const ptrL = this.allocI32();
+            this.emitExpr(expr.object, false);
+            this.localTee(objL);
+            this.i32Const(LM_TAG);
+            this.emit(OP_I32_AND);
+            this.emit(OP_IF, VAL_I32);
+            this.localGet(objL);
+            this.i32Const(LM_PTR_MASK);
+            this.emit(OP_I32_AND);
+            this.localTee(ptrL);
+            this.emit(OP_I32_LOAD, 0x00, 0x00);
+            this.i32Const(3);
+            this.emit(OP_I32_EQ);
+            this.emit(OP_IF, VAL_I32);
+            this.localGet(ptrL);
+            this.emit(OP_I32_LOAD, 0x00, 0x04);
+            this.call(FN.box_i32);
+            this.emit(OP_ELSE);
+            this.localGet(objL);
+            this.pushStrPtrLen("pos");
+            this.call(FN.get_prop);
+            this.emit(OP_END);
+            this.emit(OP_ELSE);
+            this.localGet(objL);
+            this.pushStrPtrLen("pos");
+            this.call(FN.get_prop);
+            this.emit(OP_END);
+            return;
+          }
         }
         if (this.lm) {
           const stName = this.inferStructType(expr.object);
@@ -5941,9 +6021,9 @@ class FnBuilder {
         this.call(FN.get_prop);
         return;
       case "index":
-        // SoA row access `nodes[i]` -> linear-memory Struct reconstructed from parallel columns!
-        if (this.lm && expr.object.kind === "ident" && this.localSoaType.has(expr.object.name) && expr.index.kind !== "range") {
-          const decl = this.structDecls.get(this.localSoaType.get(expr.object.name)!)!;
+        // SoA row access `nodes[i]` / `a.fixes[i]` -> linear-memory Struct reconstructed from parallel columns!
+        if (this.lm && expr.index.kind !== "range" && this.resolveSoaExprType(expr.object)) {
+          const decl = this.structDecls.get(this.resolveSoaExprType(expr.object)!)!;
           const soaPtr = this.allocI32();
           const idxL = this.allocI32();
           const rowPtr = this.allocI32();
@@ -7235,8 +7315,9 @@ class FnBuilder {
           const m = expr.callee.prop;
           const obj = expr.callee.object;
           if (this.lm && m === "push" && expr.args.length === 1) {
-            if (obj.kind === "ident" && this.localSoaType.has(obj.name)) {
-              const decl = this.structDecls.get(this.localSoaType.get(obj.name)!)!;
+            const pushSoaSt = this.resolveSoaExprType(obj);
+            if (pushSoaSt) {
+              const decl = this.structDecls.get(pushSoaSt)!;
               const soaH = this.allocI32();
               const soaPtr = this.allocI32();
               const rowH = this.allocI32();
@@ -7419,8 +7500,9 @@ class FnBuilder {
             return;
           }
           if (this.lm && (m === "resize" && expr.args.length === 1 || m === "clear" && expr.args.length === 0)) {
-            if (obj.kind === "ident" && this.localSoaType.has(obj.name)) {
-              const decl = this.structDecls.get(this.localSoaType.get(obj.name)!)!;
+            const rszSoaSt = this.resolveSoaExprType(obj);
+            if (rszSoaSt) {
+              const decl = this.structDecls.get(rszSoaSt)!;
               const soaH = this.allocI32();
               const soaPtr = this.allocI32();
               const newLenL = this.allocI32();
@@ -8280,7 +8362,7 @@ class FnBuilder {
     if (this.lm && stage.args.length === 0 && (stage.name === "sum" || stage.name === "avg" || stage.name === "min" || stage.name === "max")) {
       const isDirectNumArr =
         (left.kind === "ident" && this.localNumArrays.has(left.name)) ||
-        (left.kind === "prop" && left.object.kind === "ident" && this.localSoaType.has(left.object.name));
+        (left.kind === "prop" && Boolean(this.resolveSoaExprType(left.object)));
       if (isDirectNumArr) {
         this.emitExpr(left, false);
         if (stage.name === "sum") {
@@ -8326,7 +8408,7 @@ class FnBuilder {
       isScalarSink &&
       cur.kind !== "range" &&
       ((cur.kind === "ident" && this.localNumArrays.has(cur.name)) ||
-        (cur.kind === "prop" && cur.object.kind === "ident" && this.localSoaType.has(cur.object.name)));
+        (cur.kind === "prop" && Boolean(this.resolveSoaExprType(cur.object))));
     const canLmPurePipe =
       isDirectLmNumArr &&
       stages.every((st) => {
