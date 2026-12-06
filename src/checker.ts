@@ -238,6 +238,8 @@ function extractDottedPath(expr: Expr): string[] | null {
 
 export interface CheckOptions {
   target?: CompileTarget;
+  /** Keep function-body `match target` intact when no explicit target was chosen so LLVM/formal backends can resolve their own arm. */
+  preserveTargetMatch?: boolean;
 }
 
 export function check(rawProgram: Program, options: CheckOptions = {}): CheckedProgram {
@@ -308,7 +310,8 @@ export function check(rawProgram: Program, options: CheckOptions = {}): CheckedP
 
   // Prune compile-time `if`/`match` on `target.*` (both top-level declaration blocks and function-body branches)
   // BEFORE light-oop, stdlib linking, and type-checking so dead OS-specific symbols never fail validation (#49).
-  if (options.target || (effectiveProgram.conditionalDecls && effectiveProgram.conditionalDecls.length > 0)) {
+  const hasCondDecls = !!(effectiveProgram.conditionalDecls && effectiveProgram.conditionalDecls.length > 0);
+  if ((options.target && !options.preserveTargetMatch) || hasCondDecls) {
     effectiveProgram = lowerTargetConditionalsInProgram(effectiveProgram, options.target ?? defaultLlvmTarget());
   }
 

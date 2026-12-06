@@ -22,15 +22,15 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y clang lld llvm z3
 
+      - name: Build npm package & static website
+        run: |
+          npm run build
+          npm run site:build
+
       - name: Run full Verin test suite (Safe WASM, Fast i64 WASM, LLVM Native, FFI, MCP, Website)
         env:
           VERIN_REQUIRE_PROVERS: "1"
         run: npm test
 
-      - name: Verify npm package build & tarball
-        run: |
-          npm run build
-          npm pack --dry-run
-
-      - name: Verify static website build
-        run: npm run site:build
+      - name: Verify npm tarball
+        run: npm pack --dry-run

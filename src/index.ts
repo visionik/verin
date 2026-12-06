@@ -2,7 +2,7 @@ import { parse, parseResilient } from "./parser.ts";
 import { resolveProgramImports, type ModuleResolveOptions } from "./modules.ts";
 import { check, checkFlagHygiene, type CheckedProgram, type Diagnostic, type FlagRegistryEntry, type SymbolIndex } from "./checker.ts";
 import { emitWasm, type EmitWasmOptions, type ExecutionMode, type FuelMeteringMode } from "./wasm-emit.ts";
-import { defaultWasmTarget } from "./target.ts";
+import { defaultLlvmTarget, defaultWasmTarget, formalTarget, type CompileTarget } from "./target.ts";
 import { buildIr, formatIrSummary, type BuildIrOptions, type IrFieldSlot, type IrModule, type IrType } from "./ir.ts";
 import { emitCHeader, emitLlvm, normalizeSymbolPrefix, type EmitLlvmOptions } from "./llvm-emit.ts";
 import {
@@ -474,9 +474,23 @@ export class CompileError extends Error {
   }
 }
 
+function normalizeTargetOption(t: CompileTarget | string | undefined): CompileTarget | undefined {
+  if (!t) return undefined;
+  if (typeof t !== "string") return t;
+  const s = t.toLowerCase();
+  if (s === "llvm" || s === "native") return defaultLlvmTarget();
+  if (s === "wasm" || s === "wasm.simd") return defaultWasmTarget();
+  if (s === "formal") return formalTarget();
+  return defaultWasmTarget();
+}
+
 export function compile(source: string, options: CompileOptions = {}): CompileResult {
   const ast = resolveProgramImports(parse(source), options);
-  const checked = check(ast, { target: options.target ?? defaultWasmTarget() });
+  const explicitTarget = normalizeTargetOption(options.target as CompileTarget | string | undefined);
+  const checked = check(ast, {
+    target: explicitTarget ?? defaultWasmTarget(),
+    preserveTargetMatch: explicitTarget === undefined,
+  });
   const errors = checked.diagnostics.filter((d) => d.severity === "error");
   if (errors.length > 0) {
     throw new CompileError(checked.diagnostics, source);
@@ -487,8 +501,8 @@ export function compile(source: string, options: CompileOptions = {}): CompileRe
       (options.mode === "fast" || options.mode === "raw") &&
       isWasmRtEligible(checked));
   const wasm = useWasmRt
-    ? emitWasmRt(checked, { mode: options.mode, fuelMetering: options.fuelMetering, target: options.target }).wasm
-    : emitWasm(checked, { mode: options.mode, fuelMetering: options.fuelMetering, target: options.target });
+    ? emitWasmRt(checked, { mode: options.mode, fuelMetering: options.fuelMetering, target: explicitTarget }).wasm
+    : emitWasm(checked, { mode: options.mode, fuelMetering: options.fuelMetering, target: explicitTarget });
   const mermaid = ast.flows.length > 0 ? flowToMermaid(ast.flows[0]) : toMermaid(checked);
   return { wasm, checked, mermaid };
 }

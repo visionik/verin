@@ -706,7 +706,11 @@ function exprToSmtTyped(expr: Expr, sort: string, structFieldSorts?: Map<string,
   if (expr.kind === "list" || expr.kind === "record" || expr.kind === "null") {
     return smtDefaultForSort(sort);
   }
-  return exprToSmt(expr, structFieldSorts);
+  const res = exprToSmt(expr, structFieldSorts);
+  if (sort !== "Bool" && (res === "true" || res === "false")) {
+    return smtDefaultForSort(sort);
+  }
+  return res;
 }
 
 function smtBitAndConst(x: string, mask: number): string {
