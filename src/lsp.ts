@@ -273,12 +273,40 @@ const STDLIB_MEMBERS: Record<string, Array<{ label: string; detail: string }>> =
     { label: "batch", detail: "gpu.batch(in..., var out...) { ... } -> fused multi-kernel GPU batch" },
     { label: "barrier", detail: "gpu.barrier() -> workgroup barrier (statically verified warp-uniform)" },
   ],
+  sys: [
+    { label: "ffi.cstr.with", detail: "sys.ffi.cstr.with(s, p => ...) -> stack-first scoped C string (<=511B stack, heap fallback)" },
+    { label: "ffi.cstr.alloc", detail: "sys.ffi.cstr.alloc(s) -> heap-allocated NUL-terminated Ptr[u8]" },
+    { label: "ffi.cstr.free", detail: "sys.ffi.cstr.free(p) -> free C string allocated by sys.ffi.cstr.alloc" },
+    { label: "ffi.cstr.read", detail: "sys.ffi.cstr.read(p, max?: int) -> str | null" },
+    { label: "ffi.str.read", detail: "sys.ffi.str.read(p, len) -> str (binary-safe)" },
+    { label: "ffi.bytes.read", detail: "sys.ffi.bytes.read(p, len) -> bytes" },
+    { label: "ffi.errno", detail: "sys.ffi.errno() -> i32 POSIX errno" },
+    { label: "mem.alloc", detail: "sys.mem.alloc(size, align?: int) -> MemView" },
+    { label: "mem.free", detail: "sys.mem.free(v) -> free MemView" },
+    { label: "mem.map", detail: "sys.mem.map(size, prot: .rw, flags: .private) -> MemView" },
+    { label: "mem.unmap", detail: "sys.mem.unmap(v) -> i32" },
+    { label: "mem.view", detail: "sys.mem.view(ptr, len) -> zero-copy MemView" },
+    { label: "mem.copy", detail: "sys.mem.copy(dst, src, n) -> llvm.memcpy" },
+    { label: "mem.fill", detail: "sys.mem.fill(dst, byte, n) -> llvm.memset" },
+    { label: "mem.zero", detail: "sys.mem.zero(dst, n) -> zero memory" },
+    { label: "mem.ptr", detail: "sys.mem.ptr(addr: usize) -> Ptr[u8]" },
+    { label: "mem.sizeof", detail: "sys.mem.sizeof(T) -> compile-time C-ABI byte size" },
+    { label: "mem.alignof", detail: "sys.mem.alignof(T) -> compile-time C-ABI alignment" },
+    { label: "thread.spawn", detail: "sys.thread.spawn(exportCFn, arg?) -> Thread" },
+    { label: "thread.id", detail: "sys.thread.id() -> u64 OS thread ID" },
+    { label: "thread.name", detail: "sys.thread.name(label) -> set current OS thread name" },
+    { label: "thread.sleep", detail: "sys.thread.sleep(ms) -> sleep for duration (e.g. 10ms)" },
+    { label: "thread.yield", detail: "sys.thread.yield() -> yield OS scheduler slice" },
+    { label: "thread.fence", detail: "sys.thread.fence(order: .seq) -> LLVM hardware memory fence" },
+    { label: "thread.mutex", detail: "sys.thread.mutex() -> Mutex handle" },
+    { label: "thread.cond", detail: "sys.thread.cond() -> Cond condition variable handle" },
+  ],
 };
 
 const CORE_KEYWORDS = [
   "use", "as", "unit", "interface", "readonly", "private", "policy", "under", "state", "initial", "final", "on", "when", "always", "after", "every", "entry", "exit",
   "history", "deepHistory", "internal", "raise",
-  "var", "transient", "const", "input", "sealed", "secret", "view", "export", "pure", "host", "kernel", "shared", "fn", "struct", "object", "enum", "bitset", "soa", "with", "impl", "Display", "Encode", "Decode",
+  "var", "transient", "const", "input", "sealed", "secret", "view", "extern", "export", "pure", "host", "kernel", "shared", "fn", "struct", "object", "enum", "bitset", "soa", "with", "impl", "Display", "Encode", "Decode",
   "trait", "has", "contract", "run", "parallel", "race", "priority", "place",
   "machine", "protocol", "flow", "supervise", "oneForOne", "oneForAll", "restForOne", "maxRestarts", "onEscalate",
   "frame", "grammar", "docopt", "accepts", "emits", "emit", "postpone",
@@ -311,6 +339,10 @@ const V08_KEYWORD_HOVER: Record<string, string> = {
   Display: "**`impl Display for T`** — Implement `pure fn toString(self): str` to customize `str(x)`, `\"${x}\"`, and `x.toString()`.",
   Encode: "**`impl Encode for T`** — Implement `pure fn toJson(self): record` to customize `json.encode(x)` (e.g. secret redaction or wire key mapping).",
   Decode: "**`impl Decode for T`** — Implement `pure fn fromJson(raw: record): record` to validate external payloads via `T.decode(raw)` or `T.decodeJson(str)`.",
+  extern: "**`extern \"C\" [from \"lib\" | from framework(\"Name\") | from static(\"lib\")] { fn ... [as \"sym\"] }`** - Quarantined native C-ABI import block (requires `use sys.ffi` and `--allow-cap sys.ffi`).",
+  MemView: "**`MemView`** - Bounded native memory slice (`v.len`, `v.ptr`, `v[lo..hi]`, `v.as.*`, `v.write.*`, `v.volatile.*`) from `sys.mem.{alloc,map,view}`.",
+  Ptr: "**`Ptr[T]` / `PtrMut[T]`** - Quarantined native C pointer (requires `use sys.ffi` or `use sys.mem`). Supports `.read()`, `.write(v)`, `.volatile.*`, `.offset(n)`, `.addr()`, `== null`, and direct field projection on `struct(c)`.",
+  Atomic: "**`Atomic[T]`** - Lock-free hardware atomic (`load`, `store`, `swap`, `cas`, `cas.weak`, `fetch.{add,sub,and,or,xor}` with `.relaxed`, `.acquire`, `.release`, `.acq_rel`, `.seq`; requires `use sys.thread`).",
 };
 
 const BITSET_METHODS = [
@@ -335,7 +367,7 @@ const EDGE_VERBS = [
   { label: "exchanges", detail: "Correlated bidirectional request/reply (alias: <->)" },
 ];
 
-const CAPABILITIES = ["fs", "os", "net", "web", "sh", "sql", "kv", "git", "clock", "rand", "flags", "pty", "telemetry", "crypto", "stream", "proc", "unsafe.wasm"];
+const CAPABILITIES = ["fs", "os", "net", "web", "sh", "sql", "kv", "git", "clock", "rand", "flags", "pty", "telemetry", "crypto", "stream", "proc", "gpu", "unsafe.wasm", "sys.ffi", "sys.mem", "sys.thread"];
 const STD_PACKAGES = ["acp/client", "mcp/client", "http/router", "slack/approval", "service/manager", "std/path", "std/ip", "std/glob", "std/encoding", "std/checksum", "std/data", "std/str", "std/json", "std/collections", "std/bytes", "std/cursor"];
 
 const REFLEX_QUICKFIXES: Array<{ re: RegExp; find: string; replace: string; title: string }> = [

@@ -341,3 +341,14 @@ param           = ident [ ":" type_ref ] [ "=" expr ] ;
 args            = arg { "," arg } ;
 arg             = [ ident ":" ] expr ;
 ```
+
+## 13. Quarantined Native `sys` Capability Tier (v0.9.2)
+
+For low-level OS, hypervisor, and hardware driver units compiled with `--target native`, Verin provides three native-only capabilities (`sys.ffi`, `sys.mem`, `sys.thread`) with zero `@` decorators:
+
+- **Quarantine:** Every `sys.*` capability is rejected on `--target wasm` / `--target wasm-rt`, requires an explicit `use sys.<cap>` at line 1, and is denied by default on native builds unless granted with `--allow-cap sys.ffi,sys.mem,sys.thread` (or `--allow-cap sys`). Pure Verin binaries (`caps: none`) never link `runtime/verin_sys.c`.
+- **Compile-Time Target Selection:** Top-level and function-body `if` / `match` blocks testing `target.os`, `target.arch`, `target.kind`, `target.endian`, or `target.ptr.bytes` splice matching declarations and prune dead platform branches before type-checking.
+- **C-ABI Layout & Imports (`use sys.ffi`):** `struct(c)` / `struct(c, packed)` / `struct(c, align: N)`, `unit(raw)`, `extern "C" [from "lib" | from framework("Name") | from static("lib")] { fn name(var out: i32, ...): Ret [as "sym"] }`, machineless `export "C" fn` callbacks, `c"..."` static NUL-terminated strings (interior NUL rejected at lex time), `sys.ffi.cstr.{with,alloc,free,read(p, max:)}`, `sys.ffi.{str.read,bytes.read,errno}`. Automatic x86-64 System V and ARM64 AAPCS64 struct register-splitting (`src/c-abi.ts`).
+- **Native Memory (`use sys.mem`):** `sys.mem.{alloc,free,map,unmap,view,copy,fill,zero,ptr,sizeof,alignof}`, `MemView` (`.len`, `.ptr`, `v[lo..hi]`, `v.as.*`, `v.write.*`, `v.volatile.read.*`, `v.volatile.write.*`), and `Ptr[T]` / `PtrMut[T]` (`.read()`, `.write(v)`, `.volatile.*`, `.offset(n)`, `.addr()`, `== null`, direct field projection into `struct(c)`).
+- **OS Threads & Hardware Atomics (`use sys.thread`):** `sys.thread.{spawn,name,id,sleep,yield,fence}`, `Thread` (`join`, `detach`, `pin`, `name`), `Mutex` (`lock`, `unlock`, `try.lock`, `with`, `free`), `Cond` (`wait(m, timeout:)`, `notify.one`, `notify.all`, `free`), and lock-free LLVM `Atomic[T]` (`load`, `store`, `swap`, `cas`, `cas.weak`, `fetch.{add,sub,and,or,xor}` with `.relaxed`, `.acquire`, `.release`, `.acq_rel`, `.seq`).
+

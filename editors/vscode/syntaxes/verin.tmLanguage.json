@@ -45,7 +45,7 @@
       "patterns": [
         {
           "name": "string.quoted.double.verin",
-          "begin": "b?\"",
+          "begin": "[bc]?\"",
           "end": "\"",
           "patterns": [
             { "name": "constant.character.escape.verin", "match": "\\\\." },
@@ -88,7 +88,7 @@
       "patterns": [
         {
           "name": "keyword.control.verin",
-          "match": "\\b(use|as|unit|interface|readonly|private|version|policy|under|trait|has|contract|view|run|input|var|transient|const|struct|enum|bitset|soa|aos|with|impl|Display|Encode|Decode|sealed|secret|pure|host|kernel|shared|initial|state|final|entry|exit|internal|history|deepHistory|on|when|always|after|every|parallel|race|priority|place|repeat|until|retry|while|break|continue|postpone|raise|emit|emits|accepts|migrate|from|invariant|eventually|ensure|ensures|forall|exists|if|else|for|in|match|target|wasm|unsafe|return|try|transact|sandbox|commit|rollback|defer|unwind|errdefer|assert|start|test|simulate|mock|supervise)\\b"
+          "match": "\\b(use|as|unit|interface|readonly|private|version|policy|under|trait|has|contract|view|run|input|var|transient|const|extern|export|struct|object|enum|bitset|soa|aos|with|impl|Display|Encode|Decode|sealed|secret|pure|host|kernel|shared|initial|state|final|entry|exit|internal|history|deepHistory|on|when|always|after|every|parallel|race|priority|place|repeat|until|retry|while|break|continue|postpone|raise|emit|emits|accepts|migrate|from|framework|static|packed|align|invariant|eventually|ensure|ensures|forall|exists|if|else|for|in|match|target|wasm|unsafe|return|try|transact|sandbox|commit|rollback|defer|unwind|errdefer|assert|start|test|simulate|mock|supervise)\\b"
         },
         {
           "name": "keyword.operator.flow.verin",
@@ -98,7 +98,7 @@
     },
     "types": {
       "name": "support.type.verin",
-      "match": "\\b(int|float|bool|str|bytes|list|record|i8|i16|i32|i64|u4|u8|u16|u16be|u16le|u24be|u24le|u32|u32be|u32le|u64|u64be|u64le|f32|f64|Cursor|Map|LruMap|BitSet|abnf|ebnf|docopt|Source|Transform|Sink|Codec)\\b"
+      "match": "\\b(int|float|bool|str|bytes|list|record|i8|i16|i32|i64|isize|u4|u8|u16|u16be|u16le|u24be|u24le|u32|u32be|u32le|u64|u64be|u64le|usize|f32|f64|Ptr|PtrMut|FnPtr|MemView|Thread|Mutex|Cond|Atomic|Cursor|Map|LruMap|BitSet|abnf|ebnf|docopt|Source|Transform|Sink|Codec)\\b"
     },
     "literals": {
       "patterns": [

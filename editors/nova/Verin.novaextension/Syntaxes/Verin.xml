@@ -9,7 +9,7 @@
   <detectors>
     <extension priority="1.0">verin</extension>
     <extension priority="0.8">st</extension>
-    <match-content lines="5" priority="0.8">\b(?:use\s+(?:fs|git|web|sh|pty|crypto|stream|flags|telemetry|unsafe\.wasm)|state\s+[A-Za-z_]|protocol\s+[A-Za-z_]|flow\s+[A-Za-z_])</match-content>
+    <match-content lines="5" priority="0.8">\b(?:use\s+(?:fs|git|web|sh|pty|crypto|stream|flags|telemetry|unsafe\.wasm|sys\.(?:ffi|mem|thread))|state\s+[A-Za-z_]|protocol\s+[A-Za-z_]|flow\s+[A-Za-z_])</match-content>
   </detectors>
 
   <indentation>
@@ -112,7 +112,7 @@
     <collection name="strings">
       <scope name="verin.string.bytes">
         <starts-with>
-          <expression>b&quot;</expression>
+          <expression>[bc]&quot;</expression>
         </starts-with>
         <ends-with>
           <expression>&quot;</expression>
@@ -278,6 +278,13 @@
           <string>priority</string>
           <string>place</string>
           <string>always</string>
+          <string>extern</string>
+          <string>export</string>
+          <string>object</string>
+          <string>packed</string>
+          <string>align</string>
+          <string>framework</string>
+          <string>static</string>
         </strings>
       </scope>
 
@@ -307,6 +314,7 @@
           <string>i16</string>
           <string>i32</string>
           <string>i64</string>
+          <string>isize</string>
           <string>u4</string>
           <string>u8</string>
           <string>u16</string>
@@ -320,8 +328,17 @@
           <string>u64</string>
           <string>u64be</string>
           <string>u64le</string>
+          <string>usize</string>
           <string>f32</string>
           <string>f64</string>
+          <string>Ptr</string>
+          <string>PtrMut</string>
+          <string>FnPtr</string>
+          <string>MemView</string>
+          <string>Thread</string>
+          <string>Mutex</string>
+          <string>Cond</string>
+          <string>Atomic</string>
           <string>Cursor</string>
           <string>Map</string>
           <string>LruMap</string>
