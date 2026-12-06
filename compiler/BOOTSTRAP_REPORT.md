@@ -49,6 +49,7 @@ Measured on the same Linux host (Ubuntu `clang 22.1.8`, Node 22 / V8):
 | 11-module frontend + Light-OOP + Docopt + emit `.ll` (6,139 LOC) | 3,889.5 ms | **328.9 ms** | **11.83x faster** |
 | 11-module full native binary build (`.verin` -> `.ll` -> `clang` -> ELF) | 28,078.0 ms | **9,014.0 ms** | **3.11x faster** |
 | 136 KB UTF-8 file (`packages/std/crypto.verin`) x 50 SoA SIMD lex (2.79M tokens) | 500.0 ms (warm V8) | **446.2 ms** (was 1,382.5 ms) | **1.12x faster than V8 (3.10x speedup)** |
+| 2.74 MB self-hosted `.ll` -> ELF64 `.o` (`verinc --backend=strafe` vs `clang -O2`) | 6,360.2 ms (`clang -O2`) | **305.2 ms** (pure-Verin Strafe) | **20.84x faster** (bit-exact `.ll` and `.o` fixed point) |
 
 **Unboxed `i64` Scalars & Direct `VerinTypedBuf` Indexing (v0.9.2):** `compiler/llvm_emit.verin` now runs a fixed-point unboxed integer analysis (`analyzeFnFastLocals`) that promotes proven-integer locals and parameters to native `i64` stack slots (`%iloc_*`), emits direct `icmp`/`br` integer conditions (`emitCondI1`), and lowers `i32[]`/`u8[]` indexing to inline `@verin_emit_tbuf_{get,set}_{i32,u8}` helpers. This cut `verinc2 bench --compact` from 1,382.5 ms to **446.2 ms** (3.10x faster, beating warm Node 22 / V8 at 500.0 ms) while preserving a byte-identical 3-stage LLVM IR fixed point.
 

@@ -9184,7 +9184,7 @@ class LlvmFnBuilder {
               const t = ctx.args.find((a) => a.key === "time");
               if (t) timeExpr = t.value;
             } else if (!seen.has(ctx.name)) {
-              const decl = this.ir.program.policies?.find((p) => p.name === ctx.name);
+              const decl = this.ir.checked.program.policies?.find((p) => p.name === ctx.name);
               if (decl) {
                 seen.add(ctx.name);
                 scanRefs(decl.items, seen);

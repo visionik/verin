@@ -1,5 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir, arch, platform } from "node:os";
@@ -176,7 +177,7 @@ if !m.ok {
 }
 o = ${isArm
   ? `ir_emit_a64.emitIrA64(m, abi.ARCH_ARM64, ${isDarwin ? "abi.ABI_AAPCS64_DARWIN" : "abi.ABI_AAPCS64_LINUX"})`
-  : `ir_emit_x64.emitIrX64(m, abi.ARCH_X64_SSE2, abi.ABI_SYSV_X64)`}
+  : `ir_emit_x64.emitIrX64(m, abi.ARCH_X64_AVX2, abi.ABI_SYSV_X64)`}
 if !o.ok {
   pty.writeln("strafe emit error: " + o.err)
   return 1
@@ -209,6 +210,32 @@ return 0
         assert.ok(existsSync(`${strafeBin}.strafe.o`), "Strafe must emit native .o object file");
         const strafeRunOut = runCmd(strafeBin, [], { env: noNodeEnv }).trim();
         assert.equal(strafeRunOut, "PURE_OK:55", "Strafe-compiled native binary must match clang output bit-for-bit");
+
+        // 5. Full self-hosting on Strafe: verinc1 -> verinc2_strafe -> verinc3_strafe (bit-exact .ll AND .o fixed point)
+        const sha256 = (p: string) => createHash("sha256").update(readFileSync(p)).digest("hex");
+        const v2s = join(tmp, "verinc2_strafe");
+        const v2sLl = join(tmp, "verinc2_strafe.ll");
+        const v3s = join(tmp, "verinc3_strafe");
+        const v3sLl = join(tmp, "verinc3_strafe.ll");
+        runCmd(verinc1, [
+          "build", VERINC_SRC,
+          "--backend=strafe",
+          `--strafe-bin=${strafeCcBin}`,
+          `--runtime-dir=${RUNTIME_DIR}`,
+          `--emit-ll=${v2sLl}`,
+          `-o=${v2s}`,
+        ], { env: noNodeEnv });
+        assert.match(runCmd(v2s, ["self-test"], { env: noNodeEnv }), /ok=true fns=3 wasmBytes=211 tokens=115/);
+        runCmd(v2s, [
+          "build", VERINC_SRC,
+          "--backend=strafe",
+          `--strafe-bin=${strafeCcBin}`,
+          `--runtime-dir=${RUNTIME_DIR}`,
+          `--emit-ll=${v3sLl}`,
+          `-o=${v3s}`,
+        ], { env: noNodeEnv });
+        assert.equal(sha256(v2sLl), sha256(v3sLl), "Strafe self-hosted Stage 2 and Stage 3 .ll must be byte-identical");
+        assert.equal(sha256(`${v2s}.strafe.o`), sha256(`${v3s}.strafe.o`), "Strafe self-hosted Stage 2 and Stage 3 .o must be byte-identical");
       }
     } finally {
       rmSync(tmp, { recursive: true, force: true });

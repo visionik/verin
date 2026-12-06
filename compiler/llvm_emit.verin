@@ -10,6 +10,9 @@ interface {
   /// Emit a complete, deterministic LLVM IR `.ll` module string from a lowered program.
   fn emit.module(prog: record): str
 
+  /// Emit a complete LLVM IR `.ll` module tailored for a specific backend (`clang` or `strafe`).
+  fn emit.module.for.backend(prog: record, backend: str): str
+
   /// Emit the minimal standalone C11 entrypoint driver linking `@verin_main` against `verin_rt.h`.
   pure fn emit.driver.c(): str
 }
@@ -331,6 +334,16 @@ impl {
       "boolx32" => 4
       _ => 8
     }
+  }
+
+  pure fn simdLlvmTypeFor(ty: str, strafeMode: bool): str {
+    if strafeMode && (ty == "boolx16" || ty == "boolx32") { return "i32" }
+    return simdLlvmType(ty)
+  }
+
+  pure fn simdAlignFor(ty: str, strafeMode: bool): int {
+    if strafeMode && (ty == "boolx16" || ty == "boolx32") { return 4 }
+    return simdAlign(ty)
   }
 
   pure fn isCapNs(ns: str): bool {
@@ -822,13 +835,19 @@ impl {
     k = e.kind
     if k == ast.ExprKind.Ident {
       st = str(f.simdTypes[e.name])
-      llT = simdLlvmType(st)
+      llT = simdLlvmTypeFor(st, m.strafeMode)
       r = freshReg(f)
-      emitLine(f, "  " + r + " = load " + llT + ", ptr %loc_" + e.name + ", align " + str(simdAlign(st)))
+      emitLine(f, "  " + r + " = load " + llT + ", ptr %loc_" + e.name + ", align " + str(simdAlignFor(st, m.strafeMode)))
       return { reg: r, ty: st }
     }
     if k == ast.ExprKind.Unary && e.op == "!" {
       sub = emitSimdExpr(e.operand, f, m)
+      if m.strafeMode {
+        r = freshReg(f)
+        mask = sub.ty == "boolx32" ? "-1" : "65535"
+        emitLine(f, "  " + r + " = xor i32 " + sub.reg + ", " + mask)
+        return { reg: r, ty: sub.ty }
+      }
       llT = simdLlvmType(sub.ty)
       ones = "<i1 true, i1 true, i1 true, i1 true, i1 true, i1 true, i1 true, i1 true, i1 true, i1 true, i1 true, i1 true, i1 true, i1 true, i1 true, i1 true>"
       if sub.ty == "boolx32" {
@@ -843,6 +862,26 @@ impl {
       rv = emitSimdExpr(e.right, f, m)
       r = freshReg(f)
       if lv.ty == "u8x16" || lv.ty == "u8x32" {
+        if m.strafeMode {
+          llT = simdLlvmType(lv.ty)
+          al = simdAlign(lv.ty)
+          lanes = lv.ty == "u8x32" ? 32 : 16
+          sa = emitAlloca(f, llT, al)
+          sb = emitAlloca(f, llT, al)
+          emitLine(f, "  store " + llT + " " + lv.reg + ", ptr " + sa + ", align " + str(al))
+          emitLine(f, "  store " + llT + " " + rv.reg + ", ptr " + sb + ", align " + str(al))
+          pCode = match e.op {
+            "==" => "0"
+            "!=" => "1"
+            ">=" => "2"
+            "<=" => "3"
+            ">" => "4"
+            "<" => "5"
+            _ => "0"
+          }
+          emitLine(f, "  " + r + " = call i32 @verin_emit_vec_cmp_u8(ptr " + sa + ", ptr " + sb + ", i32 " + str(lanes) + ", i32 " + pCode + ")")
+          return { reg: r, ty: lv.ty == "u8x32" ? "boolx32" : "boolx16" }
+        }
         llT = simdLlvmType(lv.ty)
         pred = match e.op {
           "==" => "eq"
@@ -856,7 +895,7 @@ impl {
         emitLine(f, "  " + r + " = icmp " + pred + " " + llT + " " + lv.reg + ", " + rv.reg)
         return { reg: r, ty: lv.ty == "u8x32" ? "boolx32" : "boolx16" }
       }
-      llT = simdLlvmType(lv.ty)
+      llT = simdLlvmTypeFor(lv.ty, m.strafeMode)
       bop = e.op == "&&" ? "and" : "or"
       emitLine(f, "  " + r + " = " + bop + " " + llT + " " + lv.reg + ", " + rv.reg)
       return { reg: r, ty: lv.ty }
@@ -891,10 +930,18 @@ impl {
           vReg = emitExpr(e.args[0], f, m)
           iReg = freshReg(f)
           bReg = freshReg(f)
-          v0 = freshReg(f)
-          vr = freshReg(f)
           emitLine(f, "  " + iReg + " = call i32 @verin_unbox_i32(i64 " + vReg + ")")
           emitLine(f, "  " + bReg + " = trunc i32 " + iReg + " to i8")
+          if m.strafeMode {
+            al = simdAlign(ty)
+            slot = emitAlloca(f, llT, al)
+            emitLine(f, "  call void @verin_emit_vec_splat_u8(ptr " + slot + ", i8 " + bReg + ", i32 " + str(lanes) + ")")
+            vr = freshReg(f)
+            emitLine(f, "  " + vr + " = load " + llT + ", ptr " + slot + ", align " + str(al))
+            return { reg: vr, ty }
+          }
+          v0 = freshReg(f)
+          vr = freshReg(f)
           emitLine(f, "  " + v0 + " = insertelement " + llT + " poison, i8 " + bReg + ", i32 0")
           emitLine(f, "  " + vr + " = shufflevector " + llT + " " + v0 + ", " + llT + " poison, <" + str(lanes) + " x i32> zeroinitializer")
           return { reg: vr, ty }
@@ -1227,6 +1274,11 @@ impl {
           if simdTy == "boolx16" || simdTy == "boolx32" {
             sv = emitSimdExpr(obj, f, m)
             is32 = simdTy == "boolx32"
+            if m.strafeMode {
+              r = freshReg(f)
+              emitLine(f, "  " + r + " = zext i32 " + sv.reg + " to i64")
+              return r
+            }
             bitsTy = is32 ? "i32" : "i16"
             bm = freshReg(f)
             r = freshReg(f)
@@ -2177,6 +2229,21 @@ impl {
       if simdTy == "boolx16" || simdTy == "boolx32" {
         sv = emitSimdExpr(obj, f, m)
         is32 = simdTy == "boolx32"
+        if m.strafeMode {
+          bm32 = sv.reg
+          if pr == "bitmask" { return emitU32Box(bm32, f) }
+          if pr == "all" {
+            c1 = freshReg(f)
+            allVal = is32 ? "-1" : "65535"
+            emitLine(f, "  " + c1 + " = icmp eq i32 " + bm32 + ", " + allVal)
+            return emitBoolBox(c1, f)
+          }
+          if pr == "any" {
+            c1 = freshReg(f)
+            emitLine(f, "  " + c1 + " = icmp ne i32 " + bm32 + ", 0")
+            return emitBoolBox(c1, f)
+          }
+        }
         bitsTy = is32 ? "i32" : "i16"
         bm = freshReg(f)
         emitLine(f, "  " + bm + " = bitcast " + simdLlvmType(simdTy) + " " + sv.reg + " to " + bitsTy)
@@ -2426,7 +2493,7 @@ impl {
       st = f.simdTypes[s.name]
       if st != null {
         sv = emitSimdExpr(s.val, f, m)
-        emitLine(f, "  store " + simdLlvmType(str(st)) + " " + sv.reg + ", ptr %loc_" + s.name + ", align " + str(simdAlign(str(st))))
+        emitLine(f, "  store " + simdLlvmTypeFor(str(st), m.strafeMode) + " " + sv.reg + ", ptr %loc_" + s.name + ", align " + str(simdAlignFor(str(st), m.strafeMode)))
         return
       }
       // Native pointer / handle local assignment (zero NaN-boxing)
@@ -2702,10 +2769,11 @@ impl {
       if listHasStr(paramNames, ln) { continue }
       st = simdTypes[ln]
       if st != null {
-        llT = simdLlvmType(str(st))
-        al = simdAlign(str(st))
+        llT = simdLlvmTypeFor(str(st), m.strafeMode)
+        al = simdAlignFor(str(st), m.strafeMode)
         entryBuf.push("  %loc_" + ln + " = alloca " + llT + ", align " + str(al) + "\n")
-        bodySb.push("  store " + llT + " zeroinitializer, ptr %loc_" + ln + ", align " + str(al) + "\n")
+        zVal = llT == "i32" ? "0" : "zeroinitializer"
+        bodySb.push("  store " + llT + " " + zVal + ", ptr %loc_" + ln + ", align " + str(al) + "\n")
       } else if ptrLocals[ln] != null {
         entryBuf.push("  %ploc_" + ln + " = alloca ptr, align 8\n")
         bodySb.push("  store ptr null, ptr %ploc_" + ln + ", align 8\n")
@@ -2909,6 +2977,10 @@ impl {
   }
 
   fn emit.module {
+    return emit.module.for.backend(prog, "clang")
+  }
+
+  fn emit.module.for.backend {
     constMap = {}
     for ci in 0..prog.consts.len {
       constMap[prog.consts[ci].name] = true
@@ -2929,12 +3001,14 @@ impl {
       }
     }
 
+    strafeMode = backend == "strafe"
     mCtx = {
       strVals: [],
       constMap,
       fnMeta: prog.fnMeta,
       externMap,
-      exportCMap
+      exportCMap,
+      strafeMode
     }
 
     // Emit all functions + export "C" functions + verin_main first so string pool is completely populated
@@ -3183,6 +3257,76 @@ impl {
     out.push("oob:\n")
     out.push("  ret void\n")
     out.push("}\n\n")
+
+    if strafeMode {
+      out.push("define internal void @verin_emit_vec_splat_u8(ptr %out, i8 %val, i32 %lanes) {\n")
+      out.push("entry:\n")
+      out.push("  %i = alloca i32, align 4\n")
+      out.push("  store i32 0, ptr %i, align 4\n")
+      out.push("  br label %cond\n")
+      out.push("cond:\n")
+      out.push("  %iv = load i32, ptr %i, align 4\n")
+      out.push("  %lt = icmp slt i32 %iv, %lanes\n")
+      out.push("  br i1 %lt, label %body, label %done\n")
+      out.push("body:\n")
+      out.push("  %i64 = zext i32 %iv to i64\n")
+      out.push("  %bp = getelementptr inbounds i8, ptr %out, i64 %i64\n")
+      out.push("  store i8 %val, ptr %bp, align 1\n")
+      out.push("  %i2 = add i32 %iv, 1\n")
+      out.push("  store i32 %i2, ptr %i, align 4\n")
+      out.push("  br label %cond\n")
+      out.push("done:\n")
+      out.push("  ret void\n")
+      out.push("}\n\n")
+
+      out.push("define internal i32 @verin_emit_vec_cmp_u8(ptr %a, ptr %b, i32 %lanes, i32 %pred) {\n")
+      out.push("entry:\n")
+      out.push("  %i = alloca i32, align 4\n")
+      out.push("  %acc = alloca i32, align 4\n")
+      out.push("  store i32 0, ptr %i, align 4\n")
+      out.push("  store i32 0, ptr %acc, align 4\n")
+      out.push("  br label %cond\n")
+      out.push("cond:\n")
+      out.push("  %iv = load i32, ptr %i, align 4\n")
+      out.push("  %lt = icmp slt i32 %iv, %lanes\n")
+      out.push("  br i1 %lt, label %body, label %done\n")
+      out.push("body:\n")
+      out.push("  %i64 = zext i32 %iv to i64\n")
+      out.push("  %ap = getelementptr inbounds i8, ptr %a, i64 %i64\n")
+      out.push("  %bp = getelementptr inbounds i8, ptr %b, i64 %i64\n")
+      out.push("  %av8 = load i8, ptr %ap, align 1\n")
+      out.push("  %bv8 = load i8, ptr %bp, align 1\n")
+      out.push("  %av = zext i8 %av8 to i32\n")
+      out.push("  %bv = zext i8 %bv8 to i32\n")
+      out.push("  %c_eq = icmp eq i32 %av, %bv\n")
+      out.push("  %c_ne = icmp ne i32 %av, %bv\n")
+      out.push("  %c_ge = icmp uge i32 %av, %bv\n")
+      out.push("  %c_le = icmp ule i32 %av, %bv\n")
+      out.push("  %c_gt = icmp ugt i32 %av, %bv\n")
+      out.push("  %c_lt = icmp ult i32 %av, %bv\n")
+      out.push("  %p1 = icmp eq i32 %pred, 1\n")
+      out.push("  %p2 = icmp eq i32 %pred, 2\n")
+      out.push("  %p3 = icmp eq i32 %pred, 3\n")
+      out.push("  %p4 = icmp eq i32 %pred, 4\n")
+      out.push("  %p5 = icmp eq i32 %pred, 5\n")
+      out.push("  %s1 = select i1 %p1, i1 %c_ne, i1 %c_eq\n")
+      out.push("  %s2 = select i1 %p2, i1 %c_ge, i1 %s1\n")
+      out.push("  %s3 = select i1 %p3, i1 %c_le, i1 %s2\n")
+      out.push("  %s4 = select i1 %p4, i1 %c_gt, i1 %s3\n")
+      out.push("  %s5 = select i1 %p5, i1 %c_lt, i1 %s4\n")
+      out.push("  %bit = zext i1 %s5 to i32\n")
+      out.push("  %sh = shl i32 %bit, %iv\n")
+      out.push("  %cur = load i32, ptr %acc, align 4\n")
+      out.push("  %nxt = or i32 %cur, %sh\n")
+      out.push("  store i32 %nxt, ptr %acc, align 4\n")
+      out.push("  %i2 = add i32 %iv, 1\n")
+      out.push("  store i32 %i2, ptr %i, align 4\n")
+      out.push("  br label %cond\n")
+      out.push("done:\n")
+      out.push("  %res = load i32, ptr %acc, align 4\n")
+      out.push("  ret i32 %res\n")
+      out.push("}\n\n")
+    }
 
     // Global constant slots
     for ci in 0..prog.consts.len {

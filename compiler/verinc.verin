@@ -146,7 +146,7 @@ fn runBuild(filePath: str, outBin: any, emitLlPath: any, allowCapStr: any, rtDir
     }
   }
 
-  ll = llvm_emit.emit.module(lo)
+  ll = llvm_emit.emit.module.for.backend(lo, backend)
 
   llOut = ""
   if emitLlPath != null && str(emitLlPath).len > 0 {

@@ -5,6 +5,23 @@ All notable changes to **Verin** (formerly StateScript) will be documented in th
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.3] - 2026-12-06
+
+### Added
+- **Self-Hosted `verinc` Fastpath, `#49` `sys.*` Parity, and `--backend=strafe`:**
+  - Unboxed `i64` scalar analysis and direct `VerinTypedBuf` `i32[]`/`u8[]` indexing in `compiler/llvm_emit.verin`, cutting `verinc2 bench --compact` from 1,382.5 ms to 446.2 ms (3.10x faster, beating warm Node 22 / V8 at 500 ms) while preserving a byte-identical 3-stage LLVM IR fixed point.
+  - Full `#49` `sys.ffi`, `sys.mem`, `sys.thread`, `c"..."`, `unit(raw)`, `struct(c)`, `extern "C"`, machineless `export "C" fn`, and LIFO `defer` support in `compiler/`, with default-deny quarantine and zero `verin_sys_*` symbols in pure Verin binaries.
+  - Optional pure-Verin Strafe native object backend (`verinc build --backend=strafe --strafe-bin=...`): self-hosts all 11 modules of `verinc` (212 functions, 2.74 MB IR) into a bit-exact Stage 2 == Stage 3 ELF64 `.o` fixed point in 305.2 ms (20.84x faster than `clang -O2` at 6,360.2 ms).
+- **CI, Release Automation, and Developer Tooling:**
+  - Added GitHub OIDC Trusted Publishing release workflow (`.github/workflows/release.yml`) with automated native `verinc-linux-x64` and `verinc-darwin-arm64` GitHub Release assets.
+  - Added a `macos-latest` ARM64 native job in `.github/workflows/ci.yml` covering `#49` `sys.*`, Mach-O linking, and self-hosted `verinc`.
+  - Updated `AGENT_PRIMER`, `docs/language-spec.md`, LSP completions/keywords, Nova (`0.3.3`) and VS Code (`0.1.2`) grammars, and `verin-lang.org`.
+
+### Fixed
+- **LLVM IR `with_ctx` Policy Lookup (`src/llvm-emit.ts`):** Fixed `this.ir.program.policies` -> `this.ir.checked.program.policies`, achieving 247/247 (100%) compilation across all `corpus/ports/`, `ports/`, `examples/`, and `website/` `.verin` files on Safe WASM, Fast WASM, and LLVM IR.
+- **`match target` Preservation & Target Shadowing (`src/index.ts`, `src/checker.ts`, `src/target.ts`):** Normalized string target shorthands (`"llvm"`, `"native"`, `"wasm"`, `"formal"`), preserved `match target` for downstream LLVM and formal emitters when no explicit target is passed to `compile()`, and prevented `target` parameter/local shadowing from being constant-folded.
+- **SMT-LIB2 Fallback View Sort (`src/verify.ts`):** Fixed `exprToSmtTyped` so unmodeled fallback expressions in non-Bool `define-fun` views emit `smtDefaultForSort(sort)` instead of Bool `true`, fixing Z3 verification on mixed-view models.
+
 ## [0.9.2] - 2026-12-05
 
 ### Added

@@ -34,3 +34,22 @@ jobs:
 
       - name: Verify npm tarball
         run: npm pack --dry-run
+
+  macos-arm64-native:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 5
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Build verin-lang
+        run: npm run build
+
+      - name: Run macOS ARM64 native & Mach-O test suite (#49 sys.*, verinc, target)
+        run: |
+          clang --version
+          node --test test/sys-ffi-phase1.test.ts test/sys-thread-phase2.test.ts test/verinc-sys-strafe.test.ts test/v06-target-and-wasm.test.ts
