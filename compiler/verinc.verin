@@ -20,7 +20,7 @@ Usage:
   verinc parse <file> [--json]
   verinc check <file> [--json]
   verinc compile <file> [-o=<out: str>] [--hex]
-  verinc build <file> [-o=<out: str>] [--emit-ll=<ll: str>] [--allow-cap=<caps: str>] [--runtime-dir=<dir: str>]
+  verinc build <file> [-o=<out: str>] [--emit-ll=<ll: str>] [--allow-cap=<caps: str>] [--runtime-dir=<dir: str>] [--backend=<be: str>] [--strafe-bin=<bin: str>]
   verinc bench <file> [--iters=<n: int>] [--compact]
   verinc self-test
   verinc (-h | --help)
@@ -28,8 +28,10 @@ Usage:
 Options:
   -o=<out: str>           Output file path (.wasm or native binary)
   --emit-ll=<ll: str>     Write emitted LLVM IR to path
-  --allow-cap=<caps: str> Comma-separated native POSIX capabilities (os,fs,net,proc)
+  --allow-cap=<caps: str> Comma-separated capabilities (os,fs,net,proc,sys.ffi,sys.mem,sys.thread)
   --runtime-dir=<dir: str> Path to Verin C11 runtime directory [default: runtime]
+  --backend=<be: str>     Native object codegen backend (clang|strafe) [default: clang]
+  --strafe-bin=<bin: str> Path to Strafe CLI binary for strafe backend [default: strafe-cc]
   --iters=<n: int>        Benchmark iterations [default: 50]
   --compact               Use zero-allocation SoA i32[] SIMD lexer
   --json                  Emit compact JSON summary
@@ -79,9 +81,17 @@ fn listHas(xs: list, needle: str): bool {
   return false
 }
 
-fn runBuild(filePath: str, outBin: any, emitLlPath: any, allowCapStr: any, rtDirVal: any): int {
+fn runBuild(filePath: str, outBin: any, emitLlPath: any, allowCapStr: any, rtDirVal: any, backendVal: any, strafeBinVal: any): int {
   rtDir = "runtime"
   if rtDirVal != null && str(rtDirVal).len > 0 { rtDir = str(rtDirVal) }
+  backend = "clang"
+  if backendVal != null && str(backendVal).len > 0 { backend = str(backendVal) }
+  if backend != "clang" && backend != "strafe" {
+    pty.writeln("Error: unknown --backend '" + backend + "' (expected 'clang' or 'strafe')")
+    return 1
+  }
+  strafeBin = "strafe-cc"
+  if strafeBinVal != null && str(strafeBinVal).len > 0 { strafeBin = str(strafeBinVal) }
 
   graph = modules.load.graph(filePath)
   if !graph.ok {
@@ -118,6 +128,24 @@ fn runBuild(filePath: str, outBin: any, emitLlPath: any, allowCapStr: any, rtDir
     }
   }
 
+  // Enforce default-deny quarantine for `sys.ffi`, `sys.mem`, `sys.thread` (#49)
+  explicitCaps = []
+  if allowCapStr != null && str(allowCapStr).len > 0 {
+    parts = str(allowCapStr).split(",")
+    for i in 0..parts.len {
+      p = parts[i].trim()
+      if p.len > 0 { explicitCaps.push(p) }
+    }
+  }
+  sysCaps = ["sys.ffi", "sys.mem", "sys.thread"]
+  for sci in 0..sysCaps.len {
+    sc = sysCaps[sci]
+    if listHas(lo.caps, sc) && !listHas(explicitCaps, sc) && !listHas(explicitCaps, "sys") {
+      pty.writeln("Quarantine error: '" + sc + "' is default-deny; pass --allow-cap=" + sc + " to grant native system access.")
+      return 1
+    }
+  }
+
   ll = llvm_emit.emit.module(lo)
 
   llOut = ""
@@ -142,17 +170,18 @@ fn runBuild(filePath: str, outBin: any, emitLlPath: any, allowCapStr: any, rtDir
   drvPath = outPath + ".driver.c"
   fs.write(drvPath, llvm_emit.emit.driver.c())
 
-  // Determine POSIX capability macros
+  // Determine POSIX + sys capability flags
   granted = []
-  if allowCapStr != null && str(allowCapStr).len > 0 {
-    parts = str(allowCapStr).split(",")
-    for i in 0..parts.len {
-      p = parts[i].trim()
-      if p.len > 0 { granted.push(p) }
-    }
+  if explicitCaps.len > 0 {
+    for i in 0..explicitCaps.len { granted.push(explicitCaps[i]) }
   } else {
     for i in 0..lo.caps.len { granted.push(lo.caps[i]) }
   }
+
+  hasSysFfi = listHas(lo.caps, "sys.ffi")
+  hasSysMem = listHas(lo.caps, "sys.mem")
+  hasSysThread = listHas(lo.caps, "sys.thread")
+  needsSysRt = hasSysFfi || hasSysMem || hasSysThread
 
   capFlags = []
   capMask = 0
@@ -162,13 +191,48 @@ fn runBuild(filePath: str, outBin: any, emitLlPath: any, allowCapStr: any, rtDir
   if listHas(granted, "proc") { capFlags.push("-DVERIN_CAP_PROC=1"); capMask += 8 }
   capFlags.push("-DVERIN_POSIX_CAP_MASK=" + str(capMask) + "u")
 
+  userInput = llWork
+  if backend == "strafe" {
+    objPath = outPath + ".strafe.o"
+    sres = proc.exec(strafeBin, [llWork, "-o", objPath])
+    if !sres.ok {
+      pty.writeln("strafe backend failed (code=" + str(sres.code) + "):\n" + str(sres.stdout) + str(sres.stderr))
+      return 1
+    }
+    userInput = objPath
+  }
+
   clangArgs = ["-O2", "-Wno-override-module", "-I" + rtDir]
   for i in 0..capFlags.len { clangArgs.push(capFlags[i]) }
-  clangArgs.push(llWork)
+  if needsSysRt {
+    clangArgs.push(hasSysThread ? "-DVERIN_SYS_THREAD=1" : "-DVERIN_SYS_THREAD=0")
+  }
+  clangArgs.push(userInput)
   clangArgs.push(drvPath)
   clangArgs.push(rtDir + "/verin_rt.c")
   clangArgs.push(rtDir + "/verin_posix.c")
+  if needsSysRt {
+    clangArgs.push(rtDir + "/verin_sys.c")
+  }
   clangArgs.push("-lm")
+  if hasSysThread {
+    clangArgs.push("-lpthread")
+  }
+  if lo.externFns != null {
+    linkedLibs = []
+    for ei in 0..lo.externFns.len {
+      ef = lo.externFns[ei]
+      if ef.libName != null && ef.libName.len > 0 {
+        key = ef.libKind + ":" + ef.libName
+        if !listHas(linkedLibs, key) {
+          linkedLibs.push(key)
+          if ef.libKind == "lib" { clangArgs.push("-l" + ef.libName) }
+          else if ef.libKind == "framework" { clangArgs.push("-framework"); clangArgs.push(ef.libName) }
+          else if ef.libKind == "static" { clangArgs.push(ef.libName) }
+        }
+      }
+    }
+  }
   clangArgs.push("-o")
   clangArgs.push(outPath)
 
@@ -177,7 +241,8 @@ fn runBuild(filePath: str, outBin: any, emitLlPath: any, allowCapStr: any, rtDir
     pty.writeln("clang failed (code=" + str(res.code) + "):\n" + str(res.stderr))
     return 1
   }
-  pty.writeln("BUILT " + filePath + " -> " + outPath + " (modules=" + str(lo.moduleCount) + ", fns=" + str(lo.fns.len) + ", llBytes=" + str(ll.len) + ")")
+  beTag = backend == "strafe" ? " [strafe]" : ""
+  pty.writeln("BUILT" + beTag + " " + filePath + " -> " + outPath + " (modules=" + str(lo.moduleCount) + ", fns=" + str(lo.fns.len) + ", llBytes=" + str(ll.len) + ")")
   return 0
 }
 
@@ -201,7 +266,7 @@ if parsed.sub == "self-test" {
 filePath = parsed.named.file
 
 if parsed.sub == "build" {
-  return runBuild(filePath, parsed.flags.o, parsed.flags["emit-ll"], parsed.flags["allow-cap"], parsed.flags["runtime-dir"])
+  return runBuild(filePath, parsed.flags.o, parsed.flags["emit-ll"], parsed.flags["allow-cap"], parsed.flags["runtime-dir"], parsed.flags.backend, parsed.flags["strafe-bin"])
 }
 
 src = fs.read(filePath).text

@@ -161,9 +161,20 @@ impl {
         p.pos += 1
         ty = ty + "[]"
       } else {
-        while p.pos < p.count && curTok(p).kind != tok.TokKind.RBracket { p.pos += 1 }
-        if curTok(p).kind == tok.TokKind.RBracket { p.pos += 1 }
-        ty = ty + "[]"
+        inner = str.builder()
+        depth = 1
+        while p.pos < p.count && depth > 0 {
+          tk = curTok(p)
+          if tk.kind == tok.TokKind.LBracket { depth += 1; inner.push("[") }
+          else if tk.kind == tok.TokKind.RBracket {
+            depth -= 1
+            if depth > 0 { inner.push("]") }
+          } else {
+            inner.push(tk.text)
+          }
+          p.pos += 1
+        }
+        ty = ty + "[" + inner.str() + "]"
       }
     }
     return ty
@@ -255,6 +266,10 @@ impl {
     if k == tok.TokKind.StrLit || k == tok.TokKind.RawBlock {
       p.pos += 1
       return ast.expr.str(t.text, t.line)
+    }
+    if k == tok.TokKind.CStrLit {
+      p.pos += 1
+      return ast.expr.cstr(t.text, t.line)
     }
     if k == tok.TokKind.KwMatch {
       return parseMatchExpr(p)
@@ -588,6 +603,18 @@ impl {
       return ast.stmt.transition(target, t.line)
     }
 
+    if k == tok.TokKind.KwDefer {
+      p.pos += 1
+      skipNewlines(p)
+      dBody = []
+      if curTok(p).kind == tok.TokKind.LBrace {
+        dBody = parseBlock(p)
+      } else {
+        dBody.push(parseStmt(p))
+      }
+      return ast.stmt.defer(dBody, t.line)
+    }
+
     if k == tok.TokKind.KwIf {
       p.pos += 1
       cond = parseCondExpr(p)
@@ -724,9 +751,62 @@ impl {
     return ast.FnDecl.new(name, isPure, omittedSig, isPrivate, params, retType, body, ft.line)
   }
 
+  fn parseExternBlock(var p: Parser, externFns: list) {
+    p.pos += 1 // eat `extern`
+    if curTok(p).kind == tok.TokKind.StrLit { p.pos += 1 } // eat `"C"`
+    libKind = ""
+    libName = ""
+    if curTok(p).kind == tok.TokKind.Ident && curTok(p).text == "from" {
+      p.pos += 1
+      if curTok(p).kind == tok.TokKind.StrLit {
+        libKind = "lib"
+        libName = curTok(p).text
+        p.pos += 1
+      } else if curTok(p).kind == tok.TokKind.Ident && (curTok(p).text == "framework" || curTok(p).text == "static") {
+        libKind = curTok(p).text
+        p.pos += 1
+        if curTok(p).kind == tok.TokKind.LParen { p.pos += 1 }
+        if curTok(p).kind == tok.TokKind.StrLit { libName = curTok(p).text; p.pos += 1 }
+        if curTok(p).kind == tok.TokKind.RParen { p.pos += 1 }
+      }
+    }
+    skipNewlines(p)
+    expect(p, tok.TokKind.LBrace, "'{' in extern \"C\" block")
+    skipSeps(p)
+    while p.pos < p.count && curTok(p).kind != tok.TokKind.RBrace && curTok(p).kind != tok.TokKind.Eof {
+      if curTok(p).kind == tok.TokKind.KwFn {
+        fd = parseFnDecl(p, false, false)
+        sym = fd.name
+        if curTok(p).kind == tok.TokKind.KwAs {
+          p.pos += 1
+          if curTok(p).kind == tok.TokKind.StrLit { sym = curTok(p).text; p.pos += 1 }
+        }
+        externFns.push({
+          name: fd.name,
+          symbol: sym,
+          libKind,
+          libName,
+          params: fd.params,
+          retType: fd.retType,
+          line: fd.line
+        })
+      } else {
+        p.pos += 1
+      }
+      skipSeps(p)
+    }
+    expect(p, tok.TokKind.RBrace, "'}' closing extern \"C\" block")
+  }
+
   fn parseStructDecl(var p: Parser, isPrivate: bool): ast.StructDecl {
     st = curTok(p)
     p.pos += 1 // eat `struct`
+    if curTok(p).kind == tok.TokKind.LParen {
+      // `struct(c[, packed][, align: N])`
+      p.pos += 1
+      while p.pos < p.count && curTok(p).kind != tok.TokKind.RParen { p.pos += 1 }
+      if curTok(p).kind == tok.TokKind.RParen { p.pos += 1 }
+    }
     sName = curTok(p).text
     p.pos += 1
     parent = ""
@@ -902,6 +982,8 @@ impl {
     consts = []
     fns = []
     implFns = []
+    externFns = []
+    exportCFnNames = []
     structs = []
     enums = []
     states = []
@@ -915,8 +997,14 @@ impl {
 
       if k == tok.TokKind.KwUnit {
         self.pos += 1
+        if curTok(self).kind == tok.TokKind.LParen {
+          while self.pos < self.count && curTok(self).kind != tok.TokKind.RParen { self.pos += 1 }
+          if curTok(self).kind == tok.TokKind.RParen { self.pos += 1 }
+        }
         unitName = curTok(self).text
         self.pos += 1
+      } else if k == tok.TokKind.KwExtern {
+        parseExternBlock(self, externFns)
       } else if k == tok.TokKind.KwUse {
         useLine = t.line
         self.pos += 1
@@ -985,6 +1073,14 @@ impl {
         }
       } else if k == tok.TokKind.KwExport {
         self.pos += 1
+        if curTok(self).kind == tok.TokKind.StrLit && curTok(self).text == "C" {
+          self.pos += 1
+          if curTok(self).kind == tok.TokKind.KwFn {
+            efd = parseFnDecl(self, false, false)
+            exportCFnNames.push(efd.name)
+            fns.push(efd)
+          }
+        }
       } else if k == tok.TokKind.KwTransient && peekTok(self, 1).kind == tok.TokKind.KwVar {
         self.pos += 1
       } else if k == tok.TokKind.KwPure && peekTok(self, 1).kind == tok.TokKind.KwFn {
@@ -1069,6 +1165,8 @@ impl {
       consts,
       ifaceFns: fns,
       implFns,
+      externFns,
+      exportCFnNames,
       fns: allFns,
       structs,
       enums,

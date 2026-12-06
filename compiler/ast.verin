@@ -10,6 +10,7 @@ interface {
     Float,
     Bool,
     Str,
+    CStr,
     Null,
     Ident,
     Unary,
@@ -42,6 +43,7 @@ interface {
     Transition,
     Raise,
     Emit,
+    Defer,
     Expr
   }
 
@@ -206,6 +208,7 @@ interface {
   pure fn expr.float(raw: str, line: int): record
   pure fn expr.bool(val: bool, line: int): record
   pure fn expr.str(val: str, line: int): record
+  pure fn expr.cstr(val: str, line: int): record
   pure fn expr.null(line: int): record
   pure fn expr.ident(name: str, line: int): record
   pure fn expr.unary(op: str, operand: record, line: int): record
@@ -233,6 +236,7 @@ interface {
   pure fn stmt.brk(line: int): record
   pure fn stmt.cont(line: int): record
   pure fn stmt.transition(target: str, line: int): record
+  pure fn stmt.defer(body: list, line: int): record
   pure fn stmt.expr(expr: record, line: int): record
 }
 
@@ -267,6 +271,7 @@ impl {
   fn expr.float { return { kind: ExprKind.Float, raw, line } }
   fn expr.bool { return { kind: ExprKind.Bool, val, line } }
   fn expr.str { return { kind: ExprKind.Str, val, line } }
+  fn expr.cstr { return { kind: ExprKind.CStr, val, line } }
   fn expr.null { return { kind: ExprKind.Null, line } }
   fn expr.ident { return { kind: ExprKind.Ident, name, line } }
   fn expr.unary { return { kind: ExprKind.Unary, op, operand, line } }
@@ -293,5 +298,6 @@ impl {
   fn stmt.brk { return { kind: StmtKind.Break, line } }
   fn stmt.cont { return { kind: StmtKind.Continue, line } }
   fn stmt.transition { return { kind: StmtKind.Transition, target, line } }
+  fn stmt.defer { return { kind: StmtKind.Defer, body, line } }
   fn stmt.expr { return { kind: StmtKind.Expr, expr, line } }
 }

@@ -528,6 +528,8 @@ impl {
           rewriteStmts(s.body, ctx),
           s.line
         ))
+      } else if sk == ast.StmtKind.Defer {
+        out.push(ast.stmt.defer(rewriteStmts(s.body, ctx), s.line))
       } else if sk == ast.StmtKind.Expr {
         out.push(ast.stmt.expr(rewriteExpr(s.expr, ctx), s.line))
       } else {
@@ -546,6 +548,8 @@ impl {
     fnRetStruct = {}
     modInfos = []
     allCaps = []
+    allExternFns = []
+    allExportCFns = []
     docoptSpecs = {}
 
     // Pass 1: Build symbol tables & export maps for every module in dependency order
@@ -557,6 +561,14 @@ impl {
 
       for ci in 0..prog.caps.len {
         if !listHasStr(allCaps, prog.caps[ci]) { allCaps.push(prog.caps[ci]) }
+      }
+      if prog.externFns != null {
+        for ei in 0..prog.externFns.len { allExternFns.push(prog.externFns[ei]) }
+      }
+      if prog.exportCFnNames != null {
+        for ei in 0..prog.exportCFnNames.len {
+          if !listHasStr(allExportCFns, prog.exportCFnNames[ei]) { allExportCFns.push(prog.exportCFnNames[ei]) }
+        }
       }
 
       pubFns = {}
@@ -907,6 +919,8 @@ impl {
       ok: errors.len == 0,
       errors,
       caps: allCaps,
+      externFns: allExternFns,
+      exportCFns: allExportCFns,
       consts: outConsts,
       fns: outFns,
       fnMeta,

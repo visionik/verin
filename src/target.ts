@@ -677,6 +677,19 @@ export function lowerTargetConditionalsInProgram(prog: Program, target: CompileT
   return lowerTargetMatchesInProgram(out, target);
 }
 
+function stmtsShadowTarget(stmts: Stmt[]): boolean {
+  for (const s of stmts) {
+    if ((s.kind === "assign" || s.kind === "var") && s.name === "target") return true;
+    if (s.kind === "destructure_assign" && s.names.includes("target")) return true;
+    if (s.kind === "for" && s.varName === "target") return true;
+    if (s.kind === "if" && (stmtsShadowTarget(s.thenBranch) || stmtsShadowTarget(s.elseBranch))) return true;
+    if (s.kind === "for" && stmtsShadowTarget(s.body)) return true;
+    if (s.kind === "repeat_until" && stmtsShadowTarget(s.body)) return true;
+    if (s.kind === "defer" && stmtsShadowTarget(s.body)) return true;
+  }
+  return false;
+}
+
 export function lowerTargetMatchesInProgram(prog: Program, target: CompileTarget): Program {
   let found = Boolean(prog.conditionalDecls && prog.conditionalDecls.length > 0);
   if (!found) for (const c of prog.consts ?? []) if (hasTargetMatchInExpr(c.value)) { found = true; break; }
@@ -690,6 +703,11 @@ export function lowerTargetMatchesInProgram(prog: Program, target: CompileTarget
   if (!found && hasTargetMatchInStmts(prog.topStmts)) found = true;
   if (!found && hasTargetMatchInStates(prog.states)) found = true;
   if (!found) return prog;
+  const topShadowed =
+    prog.inputs.some((i) => i.name === "target") ||
+    prog.vars.some((v) => v.name === "target") ||
+    (prog.consts ?? []).some((c) => c.name === "target") ||
+    stmtsShadowTarget(prog.topStmts);
   return {
     ...prog,
     consts: (prog.consts ?? []).map((c) => ({ ...c, value: lowerTargetMatchesInExpr(c.value, target) })),
@@ -698,13 +716,21 @@ export function lowerTargetMatchesInProgram(prog: Program, target: CompileTarget
       defaultExpr: inp.defaultExpr ? lowerTargetMatchesInExpr(inp.defaultExpr, target) : undefined,
     })),
     vars: prog.vars.map((v) => ({ ...v, init: lowerTargetMatchesInExpr(v.init, target) })),
-    fns: prog.fns.map((fn) => ({ ...fn, body: lowerTargetMatchesInStmts(fn.body, target) })),
-    views: (prog.views ?? []).map((vw) => ({ ...vw, body: lowerTargetMatchesInStmts(vw.body, target) })),
-    invariants: prog.invariants.map((e) => lowerTargetMatchesInExpr(e, target)),
-    eventuallyProps: prog.eventuallyProps.map((e) => lowerTargetMatchesInExpr(e, target)),
-    ensures: prog.ensures.map((e) => lowerTargetMatchesInExpr(e, target)),
-    topStmts: lowerTargetMatchesInStmts(prog.topStmts, target),
-    states: lowerTargetMatchesInStates(prog.states, target),
+    fns: prog.fns.map((fn) =>
+      fn.params.some((p) => p.name === "target") || stmtsShadowTarget(fn.body)
+        ? fn
+        : { ...fn, body: lowerTargetMatchesInStmts(fn.body, target) },
+    ),
+    views: (prog.views ?? []).map((vw) =>
+      vw.params.some((p) => p.name === "target") || stmtsShadowTarget(vw.body)
+        ? vw
+        : { ...vw, body: lowerTargetMatchesInStmts(vw.body, target) },
+    ),
+    invariants: topShadowed ? prog.invariants : prog.invariants.map((e) => lowerTargetMatchesInExpr(e, target)),
+    eventuallyProps: topShadowed ? prog.eventuallyProps : prog.eventuallyProps.map((e) => lowerTargetMatchesInExpr(e, target)),
+    ensures: topShadowed ? prog.ensures : prog.ensures.map((e) => lowerTargetMatchesInExpr(e, target)),
+    topStmts: topShadowed ? prog.topStmts : lowerTargetMatchesInStmts(prog.topStmts, target),
+    states: topShadowed ? prog.states : lowerTargetMatchesInStates(prog.states, target),
   };
 }
 

@@ -16,8 +16,10 @@ interface {
     KwObject,
     KwEnum,
     KwFn,
+    KwExtern,
     KwExport,
     KwPure,
+    KwDefer,
     KwVar,
     KwTransient,
     KwConst,
@@ -62,6 +64,7 @@ interface {
     IntLit,
     FloatLit,
     StrLit,
+    CStrLit,
     RawBlock,
 
     // Multi-char Operators
@@ -148,7 +151,7 @@ impl {
   fn Token.is.keyword {
     return match self.kind {
       TokKind.KwUse, TokKind.KwAs, TokKind.KwUnit, TokKind.KwInterface, TokKind.KwImpl, TokKind.KwStruct, TokKind.KwObject, TokKind.KwEnum,
-      TokKind.KwFn, TokKind.KwExport, TokKind.KwPure, TokKind.KwVar, TokKind.KwTransient, TokKind.KwConst, TokKind.KwReadonly, TokKind.KwPrivate,
+      TokKind.KwFn, TokKind.KwExtern, TokKind.KwExport, TokKind.KwPure, TokKind.KwDefer, TokKind.KwVar, TokKind.KwTransient, TokKind.KwConst, TokKind.KwReadonly, TokKind.KwPrivate,
       TokKind.KwReturn, TokKind.KwIf, TokKind.KwElse, TokKind.KwWhile, TokKind.KwFor, TokKind.KwIn, TokKind.KwBreak, TokKind.KwContinue, TokKind.KwMatch,
       TokKind.KwState, TokKind.KwInitial, TokKind.KwFinal, TokKind.KwEntry, TokKind.KwExit, TokKind.KwOn, TokKind.KwWhen,
       TokKind.KwHistory, TokKind.KwRaise, TokKind.KwEmit, TokKind.KwView, TokKind.KwInvariant, TokKind.KwEventually,
@@ -173,8 +176,10 @@ impl {
       TokKind.KwObject => "object"
       TokKind.KwEnum => "enum"
       TokKind.KwFn => "fn"
+      TokKind.KwExtern => "extern"
       TokKind.KwExport => "export"
       TokKind.KwPure => "pure"
+      TokKind.KwDefer => "defer"
       TokKind.KwVar => "var"
       TokKind.KwTransient => "transient"
       TokKind.KwConst => "const"
@@ -217,6 +222,7 @@ impl {
       TokKind.IntLit => "Int"
       TokKind.FloatLit => "Float"
       TokKind.StrLit => "Str"
+      TokKind.CStrLit => "CStr"
       TokKind.RawBlock => "RawBlock"
       TokKind.Arrow => "->"
       TokKind.FatArrow => "=>"
@@ -278,8 +284,10 @@ impl {
       "object" => TokKind.KwObject
       "enum" => TokKind.KwEnum
       "fn" => TokKind.KwFn
+      "extern" => TokKind.KwExtern
       "export" => TokKind.KwExport
       "pure" => TokKind.KwPure
+      "defer" => TokKind.KwDefer
       "var" => TokKind.KwVar
       "transient" => TokKind.KwTransient
       "const" => TokKind.KwConst

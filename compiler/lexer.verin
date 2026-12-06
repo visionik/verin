@@ -306,6 +306,48 @@ impl {
         }
       }
 
+      // 5b. C-string literal `c"..."` (NUL-terminated static .rodata string, #49)
+      if c == 99 && nxt == 34 {
+        i = p + 2
+        sb = str.builder()
+        segStart = i
+        hasEsc = false
+        while i < n {
+          stop = scan.str.stop(self.src, i)
+          if stop - i >= 16 { self.scannedChunks += 1 }
+          i = stop
+          if i >= n { break }
+          sc = self.src.byte(i)
+          if sc == 34 {
+            if hasEsc && i > segStart { sb.push(self.src.slice(segStart, i)) }
+            i += 1
+            break
+          }
+          if sc == 92 {
+            hasEsc = true
+            if i > segStart { sb.push(self.src.slice(segStart, i)) }
+            if i + 1 < n {
+              ec = self.src.byte(i + 1)
+              if ec == 110 { sb.push.byte(10) }
+              else if ec == 114 { sb.push.byte(13) }
+              else if ec == 116 { sb.push.byte(9) }
+              else if ec == 92 { sb.push.byte(92) }
+              else if ec == 34 { sb.push.byte(34) }
+              else { sb.push.byte(ec) }
+              i += 2
+              segStart = i
+              continue
+            }
+          }
+          i += 1
+        }
+        val = hasEsc ? sb.str() : self.src.slice(p + 2, i > p + 2 ? i - 1 : p + 2)
+        self.col += i - p
+        self.pos = i
+        out.push(tok.Token.new(tok.TokKind.CStrLit, val, startLine, startCol, p))
+        continue
+      }
+
       // 6. String literal `"..."` using SIMD interior scan + escape decoding
       if c == 34 {
         i = p + 1

@@ -42,6 +42,25 @@ impl {
     }
   }
 
+  pure fn isSysSubCap(name: str): bool {
+    return name == "ffi" || name == "mem" || name == "thread"
+  }
+
+  fn extractSysCap(e: record): str {
+    if e == null || e.kind != ast.ExprKind.Prop { return "" }
+    cur = e
+    parts = []
+    while cur != null && cur.kind == ast.ExprKind.Prop {
+      parts.push(cur.prop)
+      cur = cur.obj
+    }
+    if cur != null && cur.kind == ast.ExprKind.Ident && cur.name == "sys" && parts.len >= 1 {
+      sub = parts[parts.len - 1]
+      if isSysSubCap(sub) { return "sys." + sub }
+    }
+    return ""
+  }
+
   fn collectStates(var chk: Checker, states: list, prefix: str) {
     for i in 0..states.len {
       st = states[i]
@@ -103,6 +122,26 @@ impl {
     k = e.kind
     if k == ast.ExprKind.Call {
       callee = e.callee
+      sysCap = extractSysCap(callee)
+      if sysCap.len > 0 && !listHas(localVars, "sys") {
+        if inPureFn {
+          chk.diagnostics.push(
+            ast.Diagnostic.error(
+              e.line, 1,
+              "Pure function '" + fnName + "' cannot invoke quarantined capability '" + sysCap + "'",
+              "Remove 'pure' or move the sys.* call outside '" + fnName + "'"
+            )
+          )
+        } else if !listHas(chk.declaredCaps, sysCap) {
+          chk.diagnostics.push(
+            ast.Diagnostic.error(
+              e.line, 1,
+              "Quarantined capability '" + sysCap + "' is used without 'use " + sysCap + "' declaration",
+              "Add 'use " + sysCap + "' at the top of the file"
+            )
+          )
+        }
+      }
       if callee != null && callee.kind == ast.ExprKind.Prop {
         obj = callee.obj
         if obj != null && obj.kind == ast.ExprKind.Ident && isCapNamespace(obj.name) && !listHas(localVars, obj.name) {
