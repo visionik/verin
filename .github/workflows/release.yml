@@ -16,6 +16,18 @@ permissions:
   id-token: write
 
 jobs:
+  github-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Create GitHub Release if missing
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ inputs.tag || github.ref_name }}"
+          if ! gh release view "$TAG" -R "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release create "$TAG" -R "${{ github.repository }}" --title "Verin $TAG" --generate-notes
+          fi
+
   publish:
     runs-on: ubuntu-latest
     steps:
@@ -50,6 +62,11 @@ jobs:
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
+          PKG_VER="$(node -p "require('./package.json').version")"
+          if npm view "verin-lang@${PKG_VER}" version >/dev/null 2>&1; then
+            echo "verin-lang@${PKG_VER} is already published on npm; skipping publish."
+            exit 0
+          fi
           if [ -n "${NODE_AUTH_TOKEN:-}" ]; then
             TMP_NPMRC="$(mktemp)"
             trap 'rm -f "$TMP_NPMRC"' EXIT
@@ -60,17 +77,8 @@ jobs:
             npm publish --provenance --access public
           fi
 
-      - name: Create or update GitHub Release
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          TAG="${{ inputs.tag || github.ref_name }}"
-          if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" --title "Verin $TAG" --generate-notes
-          fi
-
   verinc-binaries:
-    needs: publish
+    needs: github-release
     strategy:
       fail-fast: false
       matrix:
